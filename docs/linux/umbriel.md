@@ -71,6 +71,10 @@ refuses HDR outputs. Turn HDR off for that output in Umbriel
 (`hdr = "off"` in its `[output.<name>]` block), or stream a different SDR
 output. The host does not change Umbriel's outputs.
 
+Capture stays on that connector for the whole stream. If it powers off (idle
+DPMS or `umbriel msg dpms-off`), the stream pauses and resumes when the output
+comes back; it never moves to another monitor.
+
 Not yet supported: private/virtual stream outputs, HDR streams, display mode,
 layout and power changes, touchscreen mapping and application focus. These
 requests fail with an explanation, as with Hyprland. Umbriel's own

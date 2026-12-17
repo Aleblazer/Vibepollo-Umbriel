@@ -5,6 +5,7 @@
 #include "display_backend.h"
 #include "private_display.h"
 #include "session_backend.h"
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"
@@ -37,17 +38,24 @@ namespace platf::linux_display {
 
       // Encoder probing resolves the capture target before any client session,
       // so an unset or unknown output_name otherwise leaves the host unready
-      // with no reason in the log. Report each distinct value once.
-      static void report_unresolved_output(const std::string &requested) {
+      // with no reason in the log. Report each distinct refusal once, and
+      // again after a successful capture so a later outage is visible.
+      static void report_capture_target(const std::string &requested, const std::string &selected, bool resolved) {
         static std::mutex mutex;
-        static std::optional<std::string> reported;
+        static std::optional<std::pair<std::string, std::string>> reported;
         std::lock_guard lock {mutex};
-        if (reported == requested) return;
-        reported = requested;
-        if (requested.empty()) {
+        if (resolved) {
+          reported.reset();
+          return;
+        }
+        if (reported && reported->first == requested && reported->second == selected) return;
+        reported.emplace(requested, selected);
+        if (selected.empty()) {
           BOOST_LOG(error) << label() << " KMS capture requires output_name set to an enabled physical SDR connector, for example DP-2";
+        } else if (requested != selected) {
+          BOOST_LOG(warning) << label() << " KMS capture stays on output [" << selected << "] and will not switch to [" << requested << "]; waiting for it to return";
         } else {
-          BOOST_LOG(error) << label() << " KMS output [" << requested << "] is not an enabled physical connector; set output_name to one that is";
+          BOOST_LOG(error) << label() << " KMS output [" << selected << "] is not an enabled physical connector; set output_name to one that is";
         }
       }
 
@@ -103,15 +111,23 @@ namespace platf::linux_display {
       }
 
       std::string capture_target(const std::string &requested) const override {
+        // Capture only the output this session selected (output_name, or the
+        // session override prepare_session pinned). When that connector powers
+        // off, display reselection offers the first remaining output instead;
+        // refusing it keeps capture retrying until the selected output returns.
+        const auto selected = config::get_active_output_name();
         const auto devices = enumerate_devices(display_device::DeviceEnumerationDetail::Full);
-        if (devices) {
+        if (devices && !requested.empty() && requested == selected) {
           for (const auto &device : *devices) {
-            if (!requested.empty() && device.m_device_id == requested) return device.m_device_id;
+            if (device.m_device_id == requested) {
+              report_capture_target(requested, selected, true);
+              return device.m_device_id;
+            }
           }
         }
         // A nonempty unresolvable name makes KMS fail instead of choosing the
         // first output, which could be a preserved connector from a KDE host.
-        report_unresolved_output(requested);
+        report_capture_target(requested, selected, false);
         return "__unsupported-kms-desktop-output__";
       }
       bool reset_persistence() const override { return false; }

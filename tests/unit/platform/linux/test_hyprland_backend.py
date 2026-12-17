@@ -43,6 +43,8 @@ struct video_t {
  struct { std::vector<std::string> virtual_display_outputs={"Reserved-1"}; } dd;
 };
 inline video_t video;
+inline std::optional<std::string> runtime_output;
+inline std::string get_active_output_name() { return runtime_output.value_or(video.output_name); }
 }
 namespace rtsp_stream {
 struct launch_session_t {
@@ -103,11 +105,30 @@ int main() {
  // Repeated probes of the same unresolved value log nothing further.
  assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
  assert(logged.str()==unset_output_error);
- logged.str("");
+ // With no output selected, even an enabled physical connector is refused.
+ assert(backend.capture_target("DP-2")=="__unsupported-kms-desktop-output__");
+ config::video.output_name="DP-2"; logged.str("");
  assert(backend.capture_target("DP-2")=="DP-2" && logged.str().empty());
  for(const auto& name : {"0","Virtual-1","/dev/dri/card0:Virtual-1","Reserved-1","missing"})
    assert(backend.capture_target(name)=="__unsupported-kms-desktop-output__");
- assert(logged.str().find("Hyprland KMS output [missing] is not an enabled physical connector")!=std::string::npos);
+ // Reselection after the selected output powers off offers another physical
+ // output first; capture must stay on the selected one instead of moving.
+ logged.str("");
+ assert(backend.capture_target("DP-1")=="__unsupported-kms-desktop-output__");
+ const std::string stay_warning="Hyprland KMS capture stays on output [DP-2] and will not switch to [DP-1]; waiting for it to return";
+ assert(logged.str()==stay_warning);
+ assert(backend.capture_target("DP-1")=="__unsupported-kms-desktop-output__" && logged.str()==stay_warning);
+ // A session override pins the target the same way the configured name does.
+ config::runtime_output="DP-1";
+ assert(backend.capture_target("DP-1")=="DP-1" && backend.capture_target("DP-2")=="__unsupported-kms-desktop-output__");
+ config::runtime_output.reset();
+ // A successful capture rearms the report, so a second outage is logged too.
+ assert(backend.capture_target("DP-2")=="DP-2"); logged.str("");
+ assert(backend.capture_target("DP-1")=="__unsupported-kms-desktop-output__" && logged.str()==stay_warning);
+ config::video.output_name="missing"; logged.str("");
+ assert(backend.capture_target("missing")=="__unsupported-kms-desktop-output__");
+ assert(logged.str()=="Hyprland KMS output [missing] is not an enabled physical connector; set output_name to one that is");
+ config::video.output_name.clear();
  rtsp_stream::launch_session_t session;
  assert(!backend.prepare_session(session,true,true).error.empty());
  session.output_name_override="DP-1";

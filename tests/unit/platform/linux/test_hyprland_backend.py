@@ -132,10 +132,20 @@ int main() {
  outputs={"/dev/dri/card0:Virtual-1"}; session={};
  assert(!backend.prepare_session(session,true,true).error.empty());
  assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
+ // Umbriel shares the same physical-SDR subset under its own name.
+ setenv("VIBEPOLLO_SESSION_BACKEND","umbriel-kms",1);
+ assert(&linux_display::backend()==&backend && linux_display::kms_desktop_session());
+ assert(std::string(backend.capabilities().backend_name)=="umbriel-kms-physical-sdr");
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS supports existing physical SDR outputs only"));
+ session={}; session.output_name_override="DP-2";
+ assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS requires"));
+ setenv("VIBEPOLLO_SESSION_BACKEND","umbriel",1);
+ assert(!linux_display::kms_desktop_session());
  setenv("VIBEPOLLO_SESSION_BACKEND","kwin",1);
  assert(linux_display::backend().capabilities().independent_outputs);
  assert(linux_display::backend().initialize() && linux_private_display::mutations==1);
- std::cout << "PASS: production Hyprland physical output selection, unsupported requests, no topology mutation and KWin fallback\n";
+ std::cout << "PASS: production Hyprland and Umbriel physical output selection, unsupported requests, no topology mutation and KWin fallback\n";
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

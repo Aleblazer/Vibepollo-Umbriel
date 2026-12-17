@@ -17,6 +17,7 @@ namespace platf::linux_display {
     const auto *backend = std::getenv("VIBEPOLLO_SESSION_BACKEND");
     if (!machine || std::strcmp(machine, "1") || !backend) return nullptr;
     if (!std::strcmp(backend, "hyprland-kms")) return "Hyprland";
+    if (!std::strcmp(backend, "umbriel-kms")) return "Umbriel";
     return nullptr;
   }
 

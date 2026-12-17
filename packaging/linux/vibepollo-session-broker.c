@@ -254,7 +254,12 @@ static bool xauthority_path_is_confined(const struct session_identity *identity)
 }
 
 static bool kms_desktop_identity(const struct session_identity *identity) {
-  return !strcmp(identity->backend, "hyprland-kms") && !strcmp(identity->role, "desktop");
+  return (!strcmp(identity->backend, "hyprland-kms") || !strcmp(identity->backend, "umbriel-kms")) &&
+         !strcmp(identity->role, "desktop");
+}
+
+static const char *kms_desktop_label(const struct session_identity *identity) {
+  return !strcmp(identity->backend, "umbriel-kms") ? "Umbriel" : "Hyprland";
 }
 
 static bool valid_backend_identity(const struct session_identity *identity) {
@@ -273,7 +278,7 @@ static bool valid_backend_identity(const struct session_identity *identity) {
   *separator++ = 0;
   unsigned long pid = 0, start = 0;
   if (!parse_number(numbers, 1, INT_MAX, &pid) || !parse_number(separator, 1, ULONG_MAX, &start)) return false;
-  // Hyprland's Xwayland has no Xauthority; the controller binds any display.
+  // KMS desktop Xwayland has no Xauthority; the controller binds any display.
   return !identity->xauthority[0];
 }
 
@@ -1424,7 +1429,8 @@ static int execute_request(int argc, char **argv,
   if (kms_desktop_identity(identity) &&
       (!kms_desktop_request_supported(identity, argv[1]) ||
        (operation == STEAM_BIG_PICTURE && !identity->x_display[0]))) {
-    fprintf(stderr, "vibepollo-session-broker: Hyprland KMS supports existing physical SDR outputs and native Wayland apps; request '%s' is unsupported\n", argv[1]);
+    fprintf(stderr, "vibepollo-session-broker: %s KMS supports existing physical SDR outputs and native Wayland apps; request '%s' is unsupported\n",
+            kms_desktop_label(identity), argv[1]);
     return 126;
   }
 

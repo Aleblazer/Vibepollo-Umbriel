@@ -33,7 +33,7 @@ declare -A application_environment=()
 
 fail() { /usr/bin/printf 'vibepollo-machine-host: %s\n' "$*" >&2; return 1; }
 # Desktop backends that capture an existing physical output through KMS.
-kms_desktop_backend() { [[ "$1" == hyprland-kms ]]; }
+kms_desktop_backend() { [[ "$1" == hyprland-kms || "$1" == umbriel-kms ]]; }
 require_root() { ((EUID == 0)) || fail "$1 requires root"; }
 valid_user() { [[ "$1" =~ ^[a-z_][a-z0-9_-]*$ ]]; }
 
@@ -72,7 +72,7 @@ read_desktop_user() {
     case "$key" in
       desktop_user) [[ -z "$selected" ]] || { fail 'multiple desktop users selected'; return 1; }; selected=$value ;;
       desktop_backend)
-        ((backend_seen == 0)) && [[ "$value" == kwin || "$value" == hyprland-kms ]] ||
+        ((backend_seen == 0)) && { [[ "$value" == kwin ]] || kms_desktop_backend "$value"; } ||
           { fail 'invalid desktop backend'; return 1; }
         backend_seen=1
         ;;

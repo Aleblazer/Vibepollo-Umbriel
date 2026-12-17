@@ -65,7 +65,9 @@ namespace platf::linux_display {
 
       capabilities_t capabilities() const override {
         const std::string_view selected = kms_desktop_label();
-        return {selected == "Hyprland" ? "hyprland-kms-physical-sdr" : "unknown"};
+        if (selected == "Hyprland") return {"hyprland-kms-physical-sdr"};
+        if (selected == "Umbriel") return {"umbriel-kms-physical-sdr"};
+        return {"unknown"};
       }
 
       std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail) const override {

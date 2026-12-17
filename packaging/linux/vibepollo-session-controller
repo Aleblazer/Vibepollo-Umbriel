@@ -69,11 +69,12 @@ valid_xdisplay() { [[ "$1" =~ ^:[0-9]+(\.[0-9]+)?$ ]]; }
 
 # Desktop backends that capture an existing physical output through KMS and
 # bind one fixed systemd compositor unit instead of the KWin/KScreen desktop.
-kms_desktop_backend() { [[ "$1" == hyprland-kms ]]; }
+kms_desktop_backend() { [[ "$1" == hyprland-kms || "$1" == umbriel-kms ]]; }
 
 kms_desktop_label() {
   case "$1" in
     hyprland-kms) /usr/bin/printf 'Hyprland\n' ;;
+    umbriel-kms) /usr/bin/printf 'Umbriel\n' ;;
     *) return 1 ;;
   esac
 }
@@ -82,6 +83,8 @@ kms_desktop_label() {
 kms_compositor_units() {
   case "$1" in
     hyprland-kms) /usr/bin/printf '%s\n' wayland-wm@hyprland.desktop.service wayland-session@hyprland.desktop.target ;;
+    # Umbriel's packaged Type=notify unit serves the Wayland socket itself.
+    umbriel-kms) /usr/bin/printf '%s\n' umbriel.service umbriel-session.target ;;
     *) return 1 ;;
   esac
 }
@@ -165,7 +168,7 @@ read_settings() {
         desktop_user=$value
         ;;
       desktop_backend)
-        ((backend_seen == 0)) && [[ "$value" == kwin || "$value" == hyprland-kms ]] || return 1
+        ((backend_seen == 0)) && { [[ "$value" == kwin ]] || kms_desktop_backend "$value"; } || return 1
         desktop_backend=$value
         backend_seen=1
         ;;
@@ -334,8 +337,8 @@ user_unit_running() {
   esac
 }
 
-# Each KMS backend pins one documented compositor unit (UWSM's Hyprland entry)
-# instead of discovering arbitrary compositor units. Unit invocation and socket
+# Each KMS backend pins one documented compositor unit (UWSM's Hyprland entry,
+# Umbriel's packaged umbriel.service) instead of discovering arbitrary units. Unit invocation and socket
 # peer identity fence restarts with a reused socket.
 socket_peer_identity() {
   # Prints the listening peer's PID-starttime; 3 rejects, 1 is retryable.

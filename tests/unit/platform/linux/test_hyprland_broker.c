@@ -80,6 +80,22 @@ int main(void) {
   assert(kms_desktop_request_supported(&identity, "steam-direct"));
   assert(!kms_desktop_request_supported(&identity, "lutris-wayland-hdr"));
   identity.x_display[0] = 0;
+  // Umbriel shares the same KMS desktop identity and operation boundary.
+  strcpy(identity.backend, "umbriel-kms");
+  assert(valid_backend_identity(&identity) && validate_xauthority(&identity));
+  assert(!strcmp(kms_desktop_label(&identity), "Umbriel"));
+  for (size_t i = 0; i < 4; ++i) {
+    const char *verbs[] = {"display-query", "display-apply", "display-power", "display-wake"};
+    char *args[] = {"broker", (char *) verbs[i], "output.DP-1.disable", NULL};
+    identity_boundary_calls = 0;
+    assert(execute_request(i == 1 ? 3 : 2, args, &identity, getgid()) == 126);
+    assert(identity_boundary_calls == 0);
+  }
+  strcpy(identity.role, "greeter");
+  assert(!valid_backend_identity(&identity));
+  strcpy(identity.role, "desktop");
+  strcpy(identity.backend, "umbriel");
+  assert(!valid_backend_identity(&identity));
   strcpy(identity.backend, "kwin");
   identity.compositor[0] = 0;
   assert(valid_backend_identity(&identity));
@@ -88,6 +104,6 @@ int main(void) {
   identity_boundary_calls = 0;
   assert(execute_request(2, control, &identity, getgid()) == 126);
   assert(identity_boundary_calls == 1); // KWin actually reaches the inert edge.
-  puts("PASS: explicit Hyprland identity and broker operation boundary; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
+  puts("PASS: explicit Hyprland and Umbriel identity and broker operation boundary; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
   return 0;
 }

@@ -3361,8 +3361,8 @@ PyroWave is unchanged. Example: `pacing_group_demand_limit = true`.
         <td>wlr</td>
         <td>Capture for wlroots based Wayland compositors via wlr-screencopy-unstable-v1. It is possible to capture
             virtual displays in e.g. Hyprland using this method in a user-session host.
-            The experimental Hyprland machine-service subset uses physical KMS capture;
-            see <a href="linux/hyprland.md">its supported contract</a>.
+            The experimental Hyprland and Umbriel machine-service subsets use physical KMS capture;
+            see the <a href="linux/hyprland.md">Hyprland</a> and <a href="linux/umbriel.md">Umbriel</a> contracts.
             @note{Applies to Linux only.}</td>
     </tr>
     <tr>

@@ -7,7 +7,9 @@ Docker build in this beta.
 
 An explicit, experimental [Hyprland physical-display subset](hyprland.md) is available through
 the manual native-package path. It requires UWSM and does not provide private outputs, HDR
-or Steam/Xwayland application launching.
+or Steam/Xwayland application launching. The same subset is available for
+[Umbriel](umbriel.md), including `desktop_backend=auto` for machines that offer both Plasma
+and Umbriel at the login screen.
 
 ## Requirements
 

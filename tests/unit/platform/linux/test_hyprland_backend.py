@@ -23,7 +23,11 @@ program = r'''
 #include <utility>
 #include <vector>
 #include <iostream>
+#include <mutex>
+#include <sstream>
 #include "src/hdr_stream_policy.h"
+std::ostringstream logged;
+#define BOOST_LOG(level) logged
 namespace display_device {
 enum class DeviceEnumerationDetail { Full };
 struct EnumeratedDevice { std::string m_device_id, m_display_name, m_friendly_name; };
@@ -94,9 +98,16 @@ int main() {
  const auto devices=backend.enumerate_devices(display_device::DeviceEnumerationDetail::Full);
  assert(devices && devices->size()==2 && devices->front().m_device_id=="DP-1");
  assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
- assert(backend.capture_target("DP-2")=="DP-2");
+ const std::string unset_output_error="Hyprland KMS capture requires output_name set to an enabled physical SDR connector, for example DP-2";
+ assert(logged.str()==unset_output_error);
+ // Repeated probes of the same unresolved value log nothing further.
+ assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
+ assert(logged.str()==unset_output_error);
+ logged.str("");
+ assert(backend.capture_target("DP-2")=="DP-2" && logged.str().empty());
  for(const auto& name : {"0","Virtual-1","/dev/dri/card0:Virtual-1","Reserved-1","missing"})
    assert(backend.capture_target(name)=="__unsupported-kms-desktop-output__");
+ assert(logged.str().find("Hyprland KMS output [missing] is not an enabled physical connector")!=std::string::npos);
  rtsp_stream::launch_session_t session;
  assert(!backend.prepare_session(session,true,true).error.empty());
  session.output_name_override="DP-1";

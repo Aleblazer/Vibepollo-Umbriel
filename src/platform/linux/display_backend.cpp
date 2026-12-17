@@ -5,13 +5,16 @@
 #include "display_backend.h"
 #include "private_display.h"
 #include "session_backend.h"
+#include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"
 
 #include <display_device/json.h>
-#include <utility>
 #include <algorithm>
+#include <mutex>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 #ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "gamescopegrab.h"
@@ -31,6 +34,22 @@ namespace platf::linux_display {
       }
 
       static std::string label() { return kms_desktop_label(); }
+
+      // Encoder probing resolves the capture target before any client session,
+      // so an unset or unknown output_name otherwise leaves the host unready
+      // with no reason in the log. Report each distinct value once.
+      static void report_unresolved_output(const std::string &requested) {
+        static std::mutex mutex;
+        static std::optional<std::string> reported;
+        std::lock_guard lock {mutex};
+        if (reported == requested) return;
+        reported = requested;
+        if (requested.empty()) {
+          BOOST_LOG(error) << label() << " KMS capture requires output_name set to an enabled physical SDR connector, for example DP-2";
+        } else {
+          BOOST_LOG(error) << label() << " KMS output [" << requested << "] is not an enabled physical connector; set output_name to one that is";
+        }
+      }
 
     public:
       prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool, bool) const override {
@@ -92,6 +111,7 @@ namespace platf::linux_display {
         }
         // A nonempty unresolvable name makes KMS fail instead of choosing the
         // first output, which could be a preserved connector from a KDE host.
+        report_unresolved_output(requested);
         return "__unsupported-kms-desktop-output__";
       }
       bool reset_persistence() const override { return false; }

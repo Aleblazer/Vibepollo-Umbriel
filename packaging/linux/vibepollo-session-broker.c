@@ -1332,10 +1332,121 @@ static bool steam_big_picture_request(const char *operation, const char *command
          steam_big_picture_uri(command);
 }
 
+// Umbriel output configuration. Umbriel keys [output.<name>] blocks by the
+// EDID "make model serial" name that `umbriel outputs --json` reports as
+// config_name. Runtime overrides (`umbriel config set`) last until the
+// compositor exits and never touch the user's config file; `config unset`
+// reverts them. Only the keys a stream display needs are accepted.
+static bool umbriel_output_name_is_safe(const char *name) {
+  const size_t length = name ? strlen(name) : 0;
+  if (!length || length > 128 || name[0] == ' ' || name[length - 1] == ' ') return false;
+  for (const unsigned char *cursor = (const unsigned char *) name; *cursor; ++cursor) {
+    if (*cursor < 0x20 || *cursor > 0x7e || *cursor == '"' || *cursor == '\\') return false;
+  }
+  return true;
+}
+
+static bool umbriel_token_in(const char *value, const char *const *allowed) {
+  for (; *allowed; ++allowed) {
+    if (!strcmp(value, *allowed)) return true;
+  }
+  return false;
+}
+
+// Digits only, 1..max_digits long, no leading zero unless the value is "0".
+static const char *umbriel_digits(const char *cursor, size_t max_digits) {
+  size_t count = 0;
+  while (cursor[count] >= '0' && cursor[count] <= '9') ++count;
+  if (!count || count > max_digits || (count > 1 && cursor[0] == '0')) return NULL;
+  return cursor + count;
+}
+
+static bool umbriel_output_value_is_safe(const char *key, const char *value) {
+  static const char *const booleans[] = {"true", "false", NULL};
+  static const char *const hdr[] = {"off", "on", "auto", NULL};
+  static const char *const vrr[] = {"disabled", "always", "fullscreen", "fullscreen_any", NULL};
+  static const char *const depths[] = {"8", "10", NULL};
+  static const char *const scales[] = {"1", "1.25", "1.5", "1.75", "2", NULL};
+  if (!value || !value[0]) return false;
+  if (!strcmp(key, "enabled")) return umbriel_token_in(value, booleans);
+  if (!strcmp(key, "hdr")) return umbriel_token_in(value, hdr);
+  if (!strcmp(key, "vrr")) return umbriel_token_in(value, vrr);
+  if (!strcmp(key, "bit_depth")) return umbriel_token_in(value, depths);
+  if (!strcmp(key, "scale")) return umbriel_token_in(value, scales);
+  if (!strcmp(key, "mode")) {
+    // WIDTHxHEIGHT or WIDTHxHEIGHT@RATE, RATE with up to three decimals.
+    const char *cursor = umbriel_digits(value, 5);
+    if (!cursor || *cursor++ != 'x' || !(cursor = umbriel_digits(cursor, 5))) return false;
+    if (!*cursor) return true;
+    if (*cursor++ != '@' || !(cursor = umbriel_digits(cursor, 3))) return false;
+    if (*cursor == '.') {
+      size_t decimals = 0;
+      while (cursor[1 + decimals] >= '0' && cursor[1 + decimals] <= '9') ++decimals;
+      if (!decimals || decimals > 3) return false;
+      cursor += 1 + decimals;
+    }
+    return !*cursor;
+  }
+  if (!strcmp(key, "position")) {
+    // X,Y within Umbriel's +/-100000 range.
+    const char *cursor = value;
+    for (int axis = 0; axis < 2; ++axis) {
+      if (*cursor == '-') ++cursor;
+      if (!(cursor = umbriel_digits(cursor, 5))) return false;
+      if (axis == 0 && *cursor++ != ',') return false;
+    }
+    return !*cursor;
+  }
+  return false;
+}
+
+static bool umbriel_output_key_is_safe(const char *key) {
+  static const char *const keys[] = {"enabled", "mode", "position", "scale", "hdr", "bit_depth", "vrr", NULL};
+  return key && umbriel_token_in(key, keys);
+}
+
+static bool umbriel_output_key_path(char *buffer, size_t size, const char *name, const char *key) {
+  return umbriel_output_name_is_safe(name) && umbriel_output_key_is_safe(key) &&
+         snprintf(buffer, size, "output.\"%s\".%s", name, key) < (int) size;
+}
+
+// The literal `umbriel config set` parses. Strings are quoted, booleans and
+// numbers are bare and a position is an [x,y] array, matching `config get`.
+static bool umbriel_output_value_literal(char *buffer, size_t size, const char *key, const char *value) {
+  if (!umbriel_output_key_is_safe(key) || !umbriel_output_value_is_safe(key, value)) return false;
+  int written;
+  if (!strcmp(key, "position")) written = snprintf(buffer, size, "[%s]", value);
+  else if (!strcmp(key, "mode") || !strcmp(key, "hdr") || !strcmp(key, "vrr")) written = snprintf(buffer, size, "\"%s\"", value);
+  else written = snprintf(buffer, size, "%s", value);
+  return written >= 0 && written < (int) size;
+}
+
+static bool umbriel_output_request(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "umbriel-outputs")) return true;
+  if (argc == 5 && !strcmp(argv[1], "umbriel-output-set"))
+    return umbriel_output_name_is_safe(argv[2]) && umbriel_output_key_is_safe(argv[3]) &&
+           umbriel_output_value_is_safe(argv[3], argv[4]);
+  if (argc == 4 && !strcmp(argv[1], "umbriel-output-unset"))
+    return umbriel_output_name_is_safe(argv[2]) && umbriel_output_key_is_safe(argv[3]);
+  return false;
+}
+
+// The Umbriel CLI reaches the compositor through umbriel-<WAYLAND_DISPLAY>.sock
+// in the session runtime directory; pin that exact path for the child.
+static bool umbriel_socket_environment(const struct session_identity *identity) {
+  char socket_path[PATH_MAX];
+  struct stat attributes;
+  return snprintf(socket_path, sizeof(socket_path), "%s/umbriel-%s.sock", identity->runtime,
+                  identity->wayland_display) < (int) sizeof(socket_path) &&
+         !lstat(socket_path, &attributes) && S_ISSOCK(attributes.st_mode) &&
+         attributes.st_uid == identity->uid && !setenv("UMBRIEL_SOCKET", socket_path, 1);
+}
+
 static bool kms_desktop_request_supported(const struct session_identity *identity, const char *operation) {
   return !strcmp(operation, "display-observe") || !strcmp(operation, "display-observe-events") ||
          !strncmp(operation, "audio-", 6) || !strncmp(operation, "provider-", 9) ||
          !strcmp(operation, "app") ||
+         (!strcmp(identity->backend, "umbriel-kms") && !strncmp(operation, "umbriel-output", 14)) ||
          // X11/Proton launches need the bound Xwayland display.
          (identity->x_display[0] && (!strcmp(operation, "steam") || !strcmp(operation, "steam-direct") ||
                                      !strcmp(operation, "lutris")));
@@ -1348,7 +1459,8 @@ static int execute_request(int argc, char **argv,
   enum operation {
     DISPLAY_QUERY, DISPLAY_APPLY, DISPLAY_OBSERVE, DISPLAY_POWER, DISPLAY_WAKE, DISPLAY_INHIBIT, DISPLAY_RETAIN, TOUCH_MAP, AUDIO_GET_DEFAULT, AUDIO_LIST_SINKS, AUDIO_SET_DEFAULT,
     AUDIO_CREATE_NULL, AUDIO_REMOVE_NULL, AUDIO_CAPTURE, STEAM, STEAM_BIG_PICTURE, STEAM_DIRECT, GLOBAL_LIMITER, LUTRIS, LUTRIS_WAYLAND_HDR, MANAGED_FOCUS,
-    PROVIDER_STEAM_SCAN, PROVIDER_LUTRIS_SCAN, PROVIDER_STEAM_ARTWORK, PROVIDER_LUTRIS_ARTWORK, RTX_HDR_FOREGROUND, APP, APP_WAYLAND_HDR
+    PROVIDER_STEAM_SCAN, PROVIDER_LUTRIS_SCAN, PROVIDER_STEAM_ARTWORK, PROVIDER_LUTRIS_ARTWORK, RTX_HDR_FOREGROUND, APP, APP_WAYLAND_HDR,
+    UMBRIEL_OUTPUTS, UMBRIEL_OUTPUT_SET, UMBRIEL_OUTPUT_UNSET
   } operation;
   unsigned long first_number = 0, second_number = 0, third_number = 0;
   unsigned char channel_mapping[8] = {0};
@@ -1420,6 +1532,10 @@ static int execute_request(int argc, char **argv,
   else if (!strcmp(argv[1], "app-wayland-hdr") && argc >= 3 && !strcmp(identity->role, "desktop") &&
            command_is_authorized(identity->role, argv[2], service_gid,
                                  authorized_directory, sizeof(authorized_directory))) operation = APP_WAYLAND_HDR;
+  else if (umbriel_output_request(argc, argv) && !strcmp(identity->role, "desktop") &&
+           !strcmp(identity->backend, "umbriel-kms"))
+    operation = !strcmp(argv[1], "umbriel-outputs") ? UMBRIEL_OUTPUTS :
+                !strcmp(argv[1], "umbriel-output-set") ? UMBRIEL_OUTPUT_SET : UMBRIEL_OUTPUT_UNSET;
   else {
     fprintf(stderr, "vibepollo-session-broker: rejected request '%s' (argc=%d, role=%s)\n",
             argv[1], argc, identity->role);
@@ -1484,6 +1600,27 @@ static int execute_request(int argc, char **argv,
       argv[1] = "kscreen-doctor";
       execv("/usr/bin/kscreen-doctor", &argv[1]);
       break;
+    case UMBRIEL_OUTPUTS:
+    case UMBRIEL_OUTPUT_SET:
+    case UMBRIEL_OUTPUT_UNSET: {
+      char key[192], value[64];
+      if (!umbriel_socket_environment(identity)) return 126;
+      if (operation == UMBRIEL_OUTPUTS) {
+        char *const arguments[] = {"umbriel", "outputs", "--json", NULL};
+        execv("/usr/bin/umbriel", arguments);
+        break;
+      }
+      if (!umbriel_output_key_path(key, sizeof(key), argv[2], argv[3])) return 126;
+      if (operation == UMBRIEL_OUTPUT_UNSET) {
+        char *const arguments[] = {"umbriel", "config", "unset", key, NULL};
+        execv("/usr/bin/umbriel", arguments);
+        break;
+      }
+      if (!umbriel_output_value_literal(value, sizeof(value), argv[3], argv[4])) return 126;
+      char *const arguments[] = {"umbriel", "config", "set", key, value, NULL};
+      execv("/usr/bin/umbriel", arguments);
+      break;
+    }
     case AUDIO_GET_DEFAULT: {
       char *const arguments[] = {"pactl", "get-default-sink", NULL};
       execv("/usr/bin/pactl", arguments);

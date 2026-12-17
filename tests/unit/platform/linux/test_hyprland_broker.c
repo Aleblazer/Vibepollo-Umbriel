@@ -91,6 +91,53 @@ int main(void) {
     assert(execute_request(i == 1 ? 3 : 2, args, &identity, getgid()) == 126);
     assert(identity_boundary_calls == 0);
   }
+  // Umbriel output configuration: EDID config names, allow-listed keys and
+  // strictly shaped values, encoded as `umbriel config set` literals.
+  const char *edid_name = "LG Electronics LG SDQHD SN0000000001";
+  assert(umbriel_output_name_is_safe(edid_name));
+  assert(!umbriel_output_name_is_safe("") && !umbriel_output_name_is_safe(" DP-2"));
+  assert(!umbriel_output_name_is_safe("a\"b") && !umbriel_output_name_is_safe("a\\b"));
+  assert(!umbriel_output_name_is_safe("a\nb"));
+  for (const char *const *ok = (const char *const[]) {"mode", "1920x1080", "mode", "3840x2160@119.88",
+         "position", "-2560,0", "enabled", "false", "hdr", "on", "scale", "1.5", "bit_depth", "10",
+         "vrr", "fullscreen_any", NULL}; *ok; ok += 2)
+    assert(umbriel_output_value_is_safe(ok[0], ok[1]));
+  for (const char *const *bad = (const char *const[]) {"mode", "1920x1080@", "mode", "01920x1080",
+         "mode", "1920x1080@60.1234", "mode", "1920x1080;x", "position", "1,2,3", "position", "100000,0",
+         "enabled", "yes", "hdr", "fullscreen", "scale", "3", "bit_depth", "12", "vrr", "on", NULL}; *bad; bad += 2)
+    assert(!umbriel_output_value_is_safe(bad[0], bad[1]));
+  assert(!umbriel_output_key_is_safe("color_profile") && !umbriel_output_key_is_safe("screen_effect"));
+  char key[192], value[64];
+  assert(umbriel_output_key_path(key, sizeof(key), edid_name, "mode") &&
+         !strcmp(key, "output.\"LG Electronics LG SDQHD SN0000000001\".mode"));
+  assert(umbriel_output_value_literal(value, sizeof(value), "mode", "2560x1440@120") && !strcmp(value, "\"2560x1440@120\""));
+  assert(umbriel_output_value_literal(value, sizeof(value), "position", "-2560,0") && !strcmp(value, "[-2560,0]"));
+  assert(umbriel_output_value_literal(value, sizeof(value), "enabled", "false") && !strcmp(value, "false"));
+  assert(!umbriel_output_value_literal(value, sizeof(value), "mode", "bogus"));
+  {
+    char *outputs[] = {"broker", "umbriel-outputs", NULL};
+    char *set[] = {"broker", "umbriel-output-set", (char *) edid_name, "enabled", "false", NULL};
+    char *unset[] = {"broker", "umbriel-output-unset", (char *) edid_name, "enabled", NULL};
+    char *bad_value[] = {"broker", "umbriel-output-set", (char *) edid_name, "enabled", "maybe", NULL};
+    char *bad_key[] = {"broker", "umbriel-output-unset", (char *) edid_name, "color_profile", NULL};
+    // Valid requests pass the Umbriel boundary and reach the session drop.
+    for (size_t i = 0; i < 3; ++i) {
+      char **request[] = {outputs, set, unset};
+      const int argcs[] = {2, 5, 4};
+      identity_boundary_calls = 0;
+      assert(execute_request(argcs[i], request[i], &identity, getgid()) == 126);
+      assert(identity_boundary_calls == 1);
+    }
+    identity_boundary_calls = 0;
+    assert(execute_request(5, bad_value, &identity, getgid()) == 126);
+    assert(execute_request(4, bad_key, &identity, getgid()) == 126);
+    assert(identity_boundary_calls == 0);
+    // Other compositors never reach Umbriel's CLI.
+    strcpy(identity.backend, "hyprland-kms");
+    assert(execute_request(2, outputs, &identity, getgid()) == 126);
+    assert(identity_boundary_calls == 0);
+    strcpy(identity.backend, "umbriel-kms");
+  }
   strcpy(identity.role, "greeter");
   assert(!valid_backend_identity(&identity));
   strcpy(identity.role, "desktop");
@@ -104,6 +151,10 @@ int main(void) {
   identity_boundary_calls = 0;
   assert(execute_request(2, control, &identity, getgid()) == 126);
   assert(identity_boundary_calls == 1); // KWin actually reaches the inert edge.
-  puts("PASS: explicit Hyprland and Umbriel identity and broker operation boundary; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
+  char *umbriel_outputs[] = {"broker", "umbriel-outputs", NULL};
+  identity_boundary_calls = 0;
+  assert(execute_request(2, umbriel_outputs, &identity, getgid()) == 126);
+  assert(identity_boundary_calls == 0); // KWin sessions never run Umbriel's CLI.
+  puts("PASS: explicit Hyprland and Umbriel identity and broker operation boundary; Umbriel output configuration is allow-listed; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
   return 0;
 }

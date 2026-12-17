@@ -71,6 +71,9 @@ FIXED.update(f'usr/share/applications/io.github.Nonary.vibepollo{suffix}.desktop
 FIXED.add('usr/share/icons/hicolor/scalable/apps/io.github.Nonary.vibepollo.svg')
 OPTIONAL = {f'usr/share/icons/hicolor/scalable/status/io.github.Nonary.vibepollo-{state}.svg'
             for state in ('locked', 'pausing', 'playing', 'tray')}
+# Desktop tray companion (cmake/packaging/linux_desktop_tray.cmake).
+OPTIONAL.update({'usr/bin/vibepollo-tray', 'usr/share/applications/vibepollo-tray.desktop',
+                 'etc/xdg/autostart/vibepollo-tray.desktop'})
 FIXED.update(f'usr/lib/systemd/user/{unit}.service.d/{dropin}.conf'
              for unit in ('plasma-kwin_wayland', 'plasma-login-kwin_wayland')
              for dropin in ('vibeshine-kwin-gpu', 'vibepollo-kwin-session-environment'))

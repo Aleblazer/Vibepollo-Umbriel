@@ -67,6 +67,25 @@ valid_session_id() { [[ "$1" =~ ^[A-Za-z0-9_.-]+$ ]]; }
 valid_wayland_display() { [[ "$1" =~ ^wayland-[0-9]+$ ]]; }
 valid_xdisplay() { [[ "$1" =~ ^:[0-9]+(\.[0-9]+)?$ ]]; }
 
+# Desktop backends that capture an existing physical output through KMS and
+# bind one fixed systemd compositor unit instead of the KWin/KScreen desktop.
+kms_desktop_backend() { [[ "$1" == hyprland-kms ]]; }
+
+kms_desktop_label() {
+  case "$1" in
+    hyprland-kms) /usr/bin/printf 'Hyprland\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+# Prints the fixed compositor unit and session target for a KMS backend.
+kms_compositor_units() {
+  case "$1" in
+    hyprland-kms) /usr/bin/printf '%s\n' wayland-wm@hyprland.desktop.service wayland-session@hyprland.desktop.target ;;
+    *) return 1 ;;
+  esac
+}
+
 classify_session_role() {
   local observed_user=$1 observed_name=$2 observed_seat=$3 observed_remote=$4
   local observed_type=$5 observed_class=$6 observed_active=$7 observed_state=$8 observed_service=$9
@@ -219,40 +238,40 @@ observe_active_session() {
      (8#$runtime_mode & 0007) == 0)) || return 1
   candidate_groups=$(/usr/bin/id -G -- "$candidate_user" | /usr/bin/tr ' ' ',') || return 1
   [[ "$candidate_groups" =~ ^[0-9]+(,[0-9]+)*$ ]] || return 1
-  if [[ "$candidate_backend" == hyprland-kms ]]; then
+  if kms_desktop_backend "$candidate_backend"; then
     # Observe the unit before requiring its environment/socket. A successful
     # stopped-unit observation must revoke the old generation even when its
     # socket has already disappeared. Query failures remain retryable.
     local invocation status
-    invocation=$(hyprland_invocation) || return $?
+    invocation=$(compositor_invocation) || return $?
     if ! read_user_environment; then
-      hyprland_observation_failed "$invocation"
+      compositor_observation_failed "$invocation"
       return $?
     fi
-    if candidate_compositor=$(hyprland_invocation probe); then
+    if candidate_compositor=$(compositor_invocation probe); then
       status=0
     else
       status=$?
     fi
     if ((status == 1)); then
-      hyprland_observation_failed "$invocation"
+      compositor_observation_failed "$invocation"
       return $?
     elif ((status == 4)); then
       # The unit identity is known, but the peer was unavailable. It cannot
       # admit a new generation; a changed known invocation revokes the old one.
-      hyprland_observation_failed "$candidate_compositor"
+      compositor_observation_failed "$candidate_compositor"
       return $?
     fi
     ((status == 0)) || return "$status"
-    hyprland_bind_xdisplay
+    compositor_bind_xdisplay
   fi
 }
 
-hyprland_observation_failed() {
+compositor_observation_failed() {
   local invocation=$1
   local -A bound=()
   if read_session_record bound; then
-    if [[ "${bound[backend]:-kwin}" != hyprland-kms ||
+    if [[ "${bound[backend]:-kwin}" != "$candidate_backend" ||
           "${bound[session]:-}" != "$candidate_session" ||
           "${bound[uid]:-}" != "$candidate_uid" ||
           "${bound[compositor]:-}" != "$invocation"-* ]]; then
@@ -315,9 +334,9 @@ user_unit_running() {
   esac
 }
 
-# UWSM is the supported Hyprland lifecycle and environment publisher. Pin one
-# documented desktop entry instead of discovering arbitrary compositor units.
-# Unit invocation and socket peer identity fence restarts with a reused socket.
+# Each KMS backend pins one documented compositor unit (UWSM's Hyprland entry)
+# instead of discovering arbitrary compositor units. Unit invocation and socket
+# peer identity fence restarts with a reused socket.
 socket_peer_identity() {
   # Prints the listening peer's PID-starttime; 3 rejects, 1 is retryable.
   session_command_bounded "$command_timeout" "$candidate_uid" "$candidate_gid" \
@@ -349,15 +368,15 @@ except (OSError, ValueError, IndexError):
 ' "$@"
 }
 
-hyprland_socket_peer_identity() {
-  # UWSM's manager environment is only a publication channel. Bind its socket
+compositor_socket_peer_identity() {
+  # The user manager environment is only a publication channel. Bind its socket
   # to this exact unit's cgroup, allowing the packaged start-hyprland watchdog
   # without guessing child process names. Include process start time because
   # the watchdog can replace Hyprland without restarting its systemd unit.
   socket_peer_identity "$candidate_runtime/$candidate_display" "$1"
 }
 
-hyprland_bind_xdisplay() {
+compositor_bind_xdisplay() {
   # UWSM's DISPLAY is unproven and our private /tmp hides the X socket, so
   # reach it through the compositor's root and require that exact peer. A
   # retryable failure keeps this compositor's display instead of restarting.
@@ -375,11 +394,12 @@ hyprland_bind_xdisplay() {
   return 0
 }
 
-hyprland_invocation() {
-  local properties line key value active='' substate='' pid='' invocation='' cgroup='' peer=''
+compositor_invocation() {
+  local properties line key value active='' substate='' pid='' invocation='' cgroup='' peer='' unit
   local -A seen=()
+  unit=$(kms_compositor_units "$candidate_backend" | /usr/bin/head -n 1) && [[ -n "$unit" ]] || return 1
   properties=$(user_systemctl "$candidate_user" "$candidate_uid" "$candidate_gid" "$candidate_runtime" \
-    show wayland-wm@hyprland.desktop.service --property=ActiveState --property=SubState \
+    show "$unit" --property=ActiveState --property=SubState \
     --property=MainPID --property=InvocationID --property=ControlGroup 2>/dev/null) || return 1
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" == *=* ]] || return 1
@@ -408,10 +428,10 @@ hyprland_invocation() {
   esac
   [[ "$invocation" =~ ^[0-9a-f]{32}$ && "$invocation" != 00000000000000000000000000000000 ]] || return 1
   if [[ "${1:-}" == probe ]]; then
-    [[ "$cgroup" == /user.slice/user-"$candidate_uid".slice/user@"$candidate_uid".service/*/wayland-wm@hyprland.desktop.service &&
+    [[ "$cgroup" == /user.slice/user-"$candidate_uid".slice/user@"$candidate_uid".service/*/"$unit" &&
        "$cgroup" != *..* && "$cgroup" =~ ^[A-Za-z0-9_./@:-]+$ ]] || return 3
     local peer_status
-    if peer=$(hyprland_socket_peer_identity "$cgroup"); then
+    if peer=$(compositor_socket_peer_identity "$cgroup"); then
       peer_status=0
     else
       peer_status=$?
@@ -460,7 +480,7 @@ read_user_environment() {
     valid_xdisplay "$candidate_xdisplay" || return 1
     xauthority_is_private "$candidate_xauthority" || return 1
   else
-    [[ "$candidate_role" != desktop || "$candidate_backend" != hyprland-kms ]] ||
+    [[ "$candidate_role" != desktop ]] || ! kms_desktop_backend "$candidate_backend" ||
       candidate_published_xdisplay=$candidate_xdisplay
     candidate_xdisplay=''
     candidate_xauthority=''
@@ -472,7 +492,7 @@ probe_wayland() {
     /usr/bin/env -i "HOME=$candidate_home" "USER=$candidate_user" "LOGNAME=$candidate_user" \
         "PATH=/usr/bin" "XDG_RUNTIME_DIR=$candidate_runtime" \
         "WAYLAND_DISPLAY=$candidate_display" /usr/bin/wayland-info >/dev/null 2>&1 || return 1
-  [[ "$candidate_backend" != hyprland-kms ]] || return 0
+  ! kms_desktop_backend "$candidate_backend" || return 0
   # KScreen output is controlled by the session account. Bound both its size
   # and execution time, and keep JSON parsing below the UID boundary.
   session_command_bounded "$command_timeout" "$candidate_uid" "$candidate_gid" \
@@ -512,9 +532,11 @@ session_is_ready() {
     user_unit_running plasma-login-wayland.target || return 1
     user_unit_running plasma-login-kwin_wayland.service || return 1
     user_unit_running plasma-login.service || return 1
-  elif [[ "$candidate_backend" == hyprland-kms ]]; then
+  elif kms_desktop_backend "$candidate_backend"; then
+    local session_target
+    session_target=$(kms_compositor_units "$candidate_backend" | /usr/bin/tail -n 1) || return 1
     user_unit_running graphical-session.target || return 1
-    user_unit_running wayland-session@hyprland.desktop.target || return 1
+    user_unit_running "$session_target" || return 1
   else
     user_unit_running plasma-workspace-wayland.target || return 1
     user_unit_running graphical-session.target || return 1
@@ -522,9 +544,9 @@ session_is_ready() {
     user_unit_running plasma-plasmashell.service || return 1
   fi
   read_user_environment || return 1
-  if [[ "$candidate_backend" == hyprland-kms ]]; then
-    [[ $(hyprland_invocation probe) == "$candidate_compositor" ]] || return 1
-    hyprland_bind_xdisplay
+  if kms_desktop_backend "$candidate_backend"; then
+    [[ $(compositor_invocation probe) == "$candidate_compositor" ]] || return 1
+    compositor_bind_xdisplay
   fi
   probe_wayland && probe_x11
 }
@@ -640,10 +662,13 @@ read_session_record() {
     record[compositor]=''
   fi
   ((${#record[@]} == 14)) || return 1
-  [[ "${record[backend]}" == kwin && -z "${record[compositor]}" ||
-     "${record[backend]}" == hyprland-kms && "${record[role]}" == desktop &&
-     "${record[compositor]}" =~ ^[0-9a-f]{32}-[1-9][0-9]*-[1-9][0-9]*$ &&
-     "${record[compositor]}" != 00000000000000000000000000000000-* ]] || return 1
+  if [[ "${record[backend]}" == kwin ]]; then
+    [[ -z "${record[compositor]}" ]] || return 1
+  else
+    kms_desktop_backend "${record[backend]}" && [[ "${record[role]}" == desktop &&
+      "${record[compositor]}" =~ ^[0-9a-f]{32}-[1-9][0-9]*-[1-9][0-9]*$ &&
+      "${record[compositor]}" != 00000000000000000000000000000000-* ]] || return 1
+  fi
   [[ "${record[generation]}" =~ ^[1-9][0-9]*$ ]]
 }
 
@@ -1091,9 +1116,9 @@ candidate_still_active() {
   # target-user manager immediately before publication or host start.
   observe_active_session || return 1
   read_user_environment || return 1
-  if [[ "$candidate_backend" == hyprland-kms ]]; then
-    [[ $(hyprland_invocation probe) == "$expected_compositor" ]] || return 1
-    hyprland_bind_xdisplay
+  if kms_desktop_backend "$candidate_backend"; then
+    [[ $(compositor_invocation probe) == "$expected_compositor" ]] || return 1
+    compositor_bind_xdisplay
   fi
   [[ "$candidate_session" == "$expected_session" && "$candidate_user" == "$expected_user" &&
      "$candidate_uid" == "$expected_uid" && "$candidate_gid" == "$expected_gid" &&
@@ -1147,7 +1172,7 @@ reconcile_once() {
       return 0
     fi
     if ((observed_status == 3)); then
-      announce compositor-changed 'Hyprland compositor stopped or its trusted identity changed; revoked the old host generation'
+      announce compositor-changed "$(kms_desktop_label "$candidate_backend" || /usr/bin/printf 'Desktop') compositor stopped or its trusted identity changed; revoked the old host generation"
     elif ((observed_status == 2)); then
       announce unsupported-session "active graphical session is not the configured desktop or greeter ($rejected_session; expected desktop user $desktop_user using $desktop_backend on a Wayland session started by Plasma Login Manager or SDDM); host is off"
     else

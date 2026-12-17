@@ -32,6 +32,8 @@ authorization_role=''; authorization_directory=''; authorization_command=''
 declare -A application_environment=()
 
 fail() { /usr/bin/printf 'vibepollo-machine-host: %s\n' "$*" >&2; return 1; }
+# Desktop backends that capture an existing physical output through KMS.
+kms_desktop_backend() { [[ "$1" == hyprland-kms ]]; }
 require_root() { ((EUID == 0)) || fail "$1 requires root"; }
 valid_user() { [[ "$1" =~ ^[a-z_][a-z0-9_-]*$ ]]; }
 
@@ -685,17 +687,20 @@ load_session() {
   IFS=: read -r account_name _ account_uid account_gid _ account_home _ <<<"$entry"
   [[ "$account_name" == "$session_user" && "$account_uid" == "$session_uid" &&
      "$account_gid" == "$session_gid" && "$account_home" == "$session_home" ]] || fail 'session account does not match the trusted record'
-  [[ "$session_backend" == kwin && -z "$session_compositor" ||
-     "$session_backend" == hyprland-kms && "$session_role" == desktop &&
-     "$session_compositor" =~ ^[0-9a-f]{32}-[1-9][0-9]*-[1-9][0-9]*$ && "$session_compositor" != 00000000000000000000000000000000-* ]] ||
-    fail 'invalid backend record'
+  if [[ "$session_backend" == kwin ]]; then
+    [[ -z "$session_compositor" ]] || fail 'invalid backend record'
+  else
+    kms_desktop_backend "$session_backend" && [[ "$session_role" == desktop &&
+      "$session_compositor" =~ ^[0-9a-f]{32}-[1-9][0-9]*-[1-9][0-9]*$ && "$session_compositor" != 00000000000000000000000000000000-* ]] ||
+      fail 'invalid backend record'
+  fi
   if [[ "$session_role" == desktop && "$session_backend" == kwin ]]; then
     [[ "$session_xdisplay" =~ ^:[0-9]+(\.[0-9]+)?$ && "$session_xauthority" == "$session_runtime"/* &&
        "$session_xauthority" != */../* && "$session_xauthority" != */.. ]] || fail 'desktop X11 record is invalid'
-  elif [[ "$session_backend" == hyprland-kms ]]; then
-    # Hyprland's Xwayland has no Xauthority; the controller binds its display.
+  elif kms_desktop_backend "$session_backend"; then
+    # KMS desktop Xwayland has no Xauthority; the controller binds its display.
     [[ ( -z "$session_xdisplay" || "$session_xdisplay" =~ ^:[0-9]+$ ) && -z "$session_xauthority" ]] ||
-      fail 'Hyprland X11 record is invalid'
+      fail 'KMS desktop X11 record is invalid'
   else
     [[ -z "$session_xdisplay" && -z "$session_xauthority" ]] || fail 'Wayland-only record must not contain X11 credentials'
   fi
@@ -814,7 +819,7 @@ finally:
 PY
 }
 
-hyprland_host_overrides() {
+kms_desktop_host_overrides() {
   # This supported slice captures existing physical scanout through KMS. The
   # service UID cannot open a desktop user's Wayland socket for wlr capture.
   /usr/bin/printf '%s\n' 'capture=kms' 'virtual_display_mode=disabled'
@@ -868,9 +873,9 @@ run_host() {
     previous_host_logs["$candidate"]=1
   done
   overrides+=("log_path=$host_log_prefix")
-  if [[ "$session_backend" == hyprland-kms ]]; then
+  if kms_desktop_backend "$session_backend"; then
     local override
-    while IFS= read -r override; do overrides+=("$override"); done < <(hyprland_host_overrides)
+    while IFS= read -r override; do overrides+=("$override"); done < <(kms_desktop_host_overrides)
   fi
   if [[ "$session_role" == greeter ]]; then
     # The greeter has no interactive fallback, so pin the proven NVENC path on

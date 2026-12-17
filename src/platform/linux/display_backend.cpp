@@ -11,6 +11,7 @@
 #include <display_device/json.h>
 #include <utility>
 #include <algorithm>
+#include <string_view>
 
 #ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "gamescopegrab.h"
@@ -20,14 +21,16 @@ namespace platf::linux_display {
   namespace {
     // An explicit capability subset: capture existing physical SDR scanout.
     // No KScreen, connector lease, topology restoration or X11 authority is
-    // inferred from the presence of a running Hyprland process.
-    class hyprland_backend_t final : public backend_t {
+    // inferred from the presence of a running compositor process.
+    class kms_desktop_backend_t final : public backend_t {
       static bool physical_output(const std::string &name) {
         const auto separator = name.find_last_of(':');
         const auto connector = separator == std::string::npos ? name : name.substr(separator + 1);
         return !linux_private_display::is_kernel_output(connector) &&
           std::ranges::find(config::video.dd.virtual_display_outputs, connector) == config::video.dd.virtual_display_outputs.end();
       }
+
+      static std::string label() { return kms_desktop_label(); }
 
     public:
       prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool, bool) const override {
@@ -36,18 +39,18 @@ namespace platf::linux_display {
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
         if (virtual_requested || rtsp_stream::hdr_capture_required(session, config::video)) {
           session.virtual_display_failed = true;
-          return {false, {}, "Hyprland KMS supports existing physical SDR outputs only; disable private/Remote Monitor and native HDR capture requests"};
+          return {false, {}, label() + " KMS supports existing physical SDR outputs only; disable private/Remote Monitor and native HDR capture requests"};
         }
         const auto devices = enumerate_devices(display_device::DeviceEnumerationDetail::Full);
         const auto requested = session.output_name_override.value_or(config::video.output_name);
         if (requested.empty()) {
-          return {false, {}, "Hyprland KMS requires an explicit physical SDR connector; set output_name before streaming"};
+          return {false, {}, label() + " KMS requires an explicit physical SDR connector; set output_name before streaming"};
         }
         const auto selected = devices ? std::ranges::find_if(*devices, [&](const auto &device) {
           return requested == device.m_device_id;
         }) : display_device::EnumeratedDeviceList::const_iterator {};
         if (!devices || selected == devices->end()) {
-          return {false, {}, "Hyprland KMS requires an enabled physical output selected by its exact connector name"};
+          return {false, {}, label() + " KMS requires an enabled physical output selected by its exact connector name"};
         }
         session.output_name_override = selected->m_device_id;
         session.virtual_display = false;
@@ -60,7 +63,10 @@ namespace platf::linux_display {
         return {false, *session.output_name_override, {}};
       }
 
-      capabilities_t capabilities() const override { return {"hyprland-kms-physical-sdr"}; }
+      capabilities_t capabilities() const override {
+        const std::string_view selected = kms_desktop_label();
+        return {selected == "Hyprland" ? "hyprland-kms-physical-sdr" : "unknown"};
+      }
 
       std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail) const override {
         display_device::EnumeratedDeviceList result;
@@ -84,7 +90,7 @@ namespace platf::linux_display {
         }
         // A nonempty unresolvable name makes KMS fail instead of choosing the
         // first output, which could be a preserved connector from a KDE host.
-        return "__unsupported-hyprland-output__";
+        return "__unsupported-kms-desktop-output__";
       }
       bool reset_persistence() const override { return false; }
     };
@@ -124,9 +130,9 @@ namespace platf::linux_display {
 #endif
 
   const backend_t &backend() {
-    if (hyprland_kms_session()) {
-      static const hyprland_backend_t hyprland;
-      return hyprland;
+    if (kms_desktop_session()) {
+      static const kms_desktop_backend_t kms_desktop;
+      return kms_desktop;
     }
 #ifdef SUNSHINE_BUILD_GAMESCOPE
     if (gamescope_capture_selected()) {

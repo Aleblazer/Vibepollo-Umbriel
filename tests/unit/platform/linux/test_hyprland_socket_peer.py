@@ -39,10 +39,10 @@ candidate_gid={os.getgid()}
 # Identity setup is the inert boundary; run the exact production env/python
 # probe under this existing unprivileged test identity.
 session_command_bounded() {{ shift 3; "$@"; }}
-[[ $(hyprland_socket_peer_identity {shlex.quote(cgroup)}) == {os.getpid()}-{start} ]]
-if hyprland_socket_peer_identity {shlex.quote(cgroup + '-different-unit')}; then exit 2; else [[ $? == 3 ]]; fi
+[[ $(compositor_socket_peer_identity {shlex.quote(cgroup)}) == {os.getpid()}-{start} ]]
+if compositor_socket_peer_identity {shlex.quote(cgroup + '-different-unit')}; then exit 2; else [[ $? == 3 ]]; fi
 candidate_display=wayland-absent
-if hyprland_socket_peer_identity {shlex.quote(cgroup)}; then exit 3; else [[ $? == 1 ]]; fi
+if compositor_socket_peer_identity {shlex.quote(cgroup)}; then exit 3; else [[ $? == 1 ]]; fi
 '''
     try:
         subprocess.run(['bash', '-c', script], check=True)

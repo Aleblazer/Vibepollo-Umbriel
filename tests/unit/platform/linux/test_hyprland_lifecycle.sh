@@ -32,7 +32,7 @@ user_systemctl() {
     *) return 1 ;;
   esac
 }
-hyprland_socket_peer_identity() { ((fixture_peer_status == 0)) || return "$fixture_peer_status"; printf '%s\n' "$fixture_peer"; }
+compositor_socket_peer_identity() { ((fixture_peer_status == 0)) || return "$fixture_peer_status"; printf '%s\n' "$fixture_peer"; }
 read_session_record() {
   ((bound_present)) || return 1
   local -n record_adapter=$1

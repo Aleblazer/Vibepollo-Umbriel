@@ -253,14 +253,14 @@ static bool xauthority_path_is_confined(const struct session_identity *identity)
          (xauthority_length < 3 || strcmp(identity->xauthority + xauthority_length - 3, "/.."));
 }
 
-static bool hyprland_kms_identity(const struct session_identity *identity) {
+static bool kms_desktop_identity(const struct session_identity *identity) {
   return !strcmp(identity->backend, "hyprland-kms") && !strcmp(identity->role, "desktop");
 }
 
 static bool valid_backend_identity(const struct session_identity *identity) {
   if (!strcmp(identity->backend, "kwin")) return !identity->compositor[0];
   const size_t length = strlen(identity->compositor);
-  if (!hyprland_kms_identity(identity) || length < 36 || identity->compositor[32] != '-' ||
+  if (!kms_desktop_identity(identity) || length < 36 || identity->compositor[32] != '-' ||
       !strncmp(identity->compositor, "00000000000000000000000000000000", 32)) return false;
   for (size_t index = 0; index < 32; ++index) {
     const char value = identity->compositor[index];
@@ -278,13 +278,13 @@ static bool valid_backend_identity(const struct session_identity *identity) {
 }
 
 // systemd applies UnsetEnvironment= after --setenv; keep the bound display.
-static const char *hyprland_unset_environment(const struct session_identity *identity) {
+static const char *kms_desktop_unset_environment(const struct session_identity *identity) {
   return identity->x_display[0] ? "--property=UnsetEnvironment=XAUTHORITY"
                                 : "--property=UnsetEnvironment=DISPLAY XAUTHORITY";
 }
 
 static bool validate_xauthority(const struct session_identity *identity) {
-  if (!identity->xauthority[0]) return !strcmp(identity->role, "greeter") || hyprland_kms_identity(identity);
+  if (!identity->xauthority[0]) return !strcmp(identity->role, "greeter") || kms_desktop_identity(identity);
   if (!xauthority_path_is_confined(identity)) return false;
   struct stat attributes;
   return !lstat(identity->xauthority, &attributes) && S_ISREG(attributes.st_mode) &&
@@ -427,7 +427,7 @@ static bool load_identity(struct session_identity *identity, gid_t service_gid,
       snprintf(expected_runtime, sizeof(expected_runtime), "/run/user/%u", identity->uid) >= (int) sizeof(expected_runtime) ||
       strcmp(expected_runtime, identity->runtime) || !numeric_suffix(identity->wayland_display, "wayland-") ||
       (identity->x_display[0] && !valid_xdisplay(identity->x_display)) ||
-      (!strcmp(identity->role, "desktop") && !hyprland_kms_identity(identity) && (!identity->x_display[0] || !identity->xauthority[0])) ||
+      (!strcmp(identity->role, "desktop") && !kms_desktop_identity(identity) && (!identity->x_display[0] || !identity->xauthority[0])) ||
       !groups_match_account(identity)) {
     errno = EPERM;
     return false;
@@ -1204,8 +1204,8 @@ static int exec_user_service(const struct session_identity *identity, const char
     arguments[index++] = "--property=TimeoutStopSec=5s";
     arguments[index++] = "--property=Restart=no";
     arguments[index++] = "--property=RemainAfterExit=no";
-    if (hyprland_kms_identity(identity)) {
-      arguments[index++] = (char *) hyprland_unset_environment(identity);
+    if (kms_desktop_identity(identity)) {
+      arguments[index++] = (char *) kms_desktop_unset_environment(identity);
     }
     arguments[index++] = "--unit";
     arguments[index++] = unit;
@@ -1327,7 +1327,7 @@ static bool steam_big_picture_request(const char *operation, const char *command
          steam_big_picture_uri(command);
 }
 
-static bool hyprland_request_supported(const struct session_identity *identity, const char *operation) {
+static bool kms_desktop_request_supported(const struct session_identity *identity, const char *operation) {
   return !strcmp(operation, "display-observe") || !strcmp(operation, "display-observe-events") ||
          !strncmp(operation, "audio-", 6) || !strncmp(operation, "provider-", 9) ||
          !strcmp(operation, "app") ||
@@ -1421,8 +1421,8 @@ static int execute_request(int argc, char **argv,
     return 126;
   }
 
-  if (hyprland_kms_identity(identity) &&
-      (!hyprland_request_supported(identity, argv[1]) ||
+  if (kms_desktop_identity(identity) &&
+      (!kms_desktop_request_supported(identity, argv[1]) ||
        (operation == STEAM_BIG_PICTURE && !identity->x_display[0]))) {
     fprintf(stderr, "vibepollo-session-broker: Hyprland KMS supports existing physical SDR outputs and native Wayland apps; request '%s' is unsupported\n", argv[1]);
     return 126;

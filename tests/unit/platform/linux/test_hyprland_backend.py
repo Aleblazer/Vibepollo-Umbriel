@@ -85,7 +85,7 @@ int main() {
  using namespace platf;
  unsetenv("VIBEPOLLO_MACHINE_HOST");
  setenv("VIBEPOLLO_SESSION_BACKEND","hyprland-kms",1);
- assert(!linux_display::hyprland_kms_session());
+ assert(!linux_display::kms_desktop_session());
  assert(std::string(linux_display::backend().capabilities().backend_name)=="kscreen-vkms");
  setenv("VIBEPOLLO_MACHINE_HOST","1",1);
  auto& backend=linux_display::backend();
@@ -93,10 +93,10 @@ int main() {
  assert(std::string(backend.capabilities().backend_name)=="hyprland-kms-physical-sdr");
  const auto devices=backend.enumerate_devices(display_device::DeviceEnumerationDetail::Full);
  assert(devices && devices->size()==2 && devices->front().m_device_id=="DP-1");
- assert(backend.capture_target("")=="__unsupported-hyprland-output__");
+ assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
  assert(backend.capture_target("DP-2")=="DP-2");
  for(const auto& name : {"0","Virtual-1","/dev/dri/card0:Virtual-1","Reserved-1","missing"})
-   assert(backend.capture_target(name)=="__unsupported-hyprland-output__");
+   assert(backend.capture_target(name)=="__unsupported-kms-desktop-output__");
  rtsp_stream::launch_session_t session;
  assert(!backend.prepare_session(session,true,true).error.empty());
  session.output_name_override="DP-1";
@@ -131,7 +131,7 @@ int main() {
  assert(!backend.prepare_session(session,true,true).error.empty());
  outputs={"/dev/dri/card0:Virtual-1"}; session={};
  assert(!backend.prepare_session(session,true,true).error.empty());
- assert(backend.capture_target("")=="__unsupported-hyprland-output__");
+ assert(backend.capture_target("")=="__unsupported-kms-desktop-output__");
  setenv("VIBEPOLLO_SESSION_BACKEND","kwin",1);
  assert(linux_display::backend().capabilities().independent_outputs);
  assert(linux_display::backend().initialize() && linux_private_display::mutations==1);

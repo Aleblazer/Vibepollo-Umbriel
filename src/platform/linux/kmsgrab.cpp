@@ -990,7 +990,7 @@ namespace platf {
                 // Mirrored connectors can share a CRTC. This constrained
                 // policy must inspect the explicitly named connector, rather
                 // than whichever connector was enumerated last for that CRTC.
-                if (linux_display::hyprland_kms_session() &&
+                if (linux_display::kms_desktop_session() &&
                     (!selected_monitor || !connector.connected ||
                      connector.name != selected_monitor->connector_name)) continue;
                 BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
@@ -1104,11 +1104,11 @@ namespace platf {
       }
 
       // Unlike is_hdr(), this predicate never treats unknown or unsupported
-      // metadata as SDR. The opt-in Hyprland subset requires the selected
+      // metadata as SDR. The opt-in KMS desktop subset requires the selected
       // connector's current DRM state to explicitly establish SDR. No output
       // mutation or SDR conversion is implied by an SDR client request.
       bool sdr_capture_allowed(bool initialize_metadata = false) {
-        if (!linux_display::hyprland_kms_session()) return true;
+        if (!linux_display::kms_desktop_session()) return true;
         if (!connector_id) return false;
         const auto connector = card.connector(*connector_id);
         if (!connector || connector->connection != DRM_MODE_CONNECTED || !connector->encoder_id) return false;
@@ -1344,7 +1344,7 @@ namespace platf {
         // Recheck current connector state before delivering any frame. This
         // also rejects metadata changes that reuse the original blob ID.
         if (!sdr_capture_allowed()) {
-          BOOST_LOG(error) << "Hyprland KMS capture requires verified SDR connector state"sv;
+          BOOST_LOG(error) << linux_display::kms_desktop_label() << " KMS capture requires verified SDR connector state"sv;
           return capture_e::reinit;
         }
         // Check for a change in HDR metadata
@@ -1355,14 +1355,14 @@ namespace platf {
           // failed list read, missing standard HDR property, or missing
           // property object cannot certify the current SDR state, even if
           // the preceding read was complete. A present zero value is SDR.
-          if (linux_display::hyprland_kms_session() &&
+          if (linux_display::kms_desktop_session() &&
               (!current_hdr_metadata_blob_id ||
                std::ranges::any_of(connector_props, [](const auto &property) { return !property.first; }))) {
-            BOOST_LOG(error) << "Hyprland KMS connector properties became unreadable"sv;
+            BOOST_LOG(error) << linux_display::kms_desktop_label() << " KMS connector properties became unreadable"sv;
             return capture_e::reinit;
           }
           if (hdr_metadata_generation.refresh(card.fd.el, hdr_metadata_blob_id,
-                current_hdr_metadata_blob_id, linux_display::hyprland_kms_session()) == capture_e::reinit) {
+                current_hdr_metadata_blob_id, linux_display::kms_desktop_session()) == capture_e::reinit) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
           }
@@ -2474,7 +2474,7 @@ namespace platf {
 
       if (!disp->init(display_name, config)) {
         if (!disp->sdr_capture_allowed(true)) {
-          BOOST_LOG(error) << "Hyprland KMS capture requires verified SDR connector state"sv;
+          BOOST_LOG(error) << linux_display::kms_desktop_label() << " KMS capture requires verified SDR connector state"sv;
           return nullptr;
         }
         return disp;

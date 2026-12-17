@@ -49,13 +49,13 @@ int main(void) {
     assert(execute_request(i == 1 ? 3 : 2, args, &identity, getgid()) == 126);
     assert(identity_boundary_calls == 0);
   }
-  assert(!hyprland_request_supported(&identity, "touch-map"));
-  assert(!hyprland_request_supported(&identity, "managed-focus"));
-  assert(!hyprland_request_supported(&identity, "app-wayland-hdr"));
-  assert(hyprland_request_supported(&identity, "app"));
-  assert(hyprland_request_supported(&identity, "audio-capture"));
-  assert(hyprland_request_supported(&identity, "display-observe"));
-  assert(hyprland_request_supported(&identity, "provider-steam-scan"));
+  assert(!kms_desktop_request_supported(&identity, "touch-map"));
+  assert(!kms_desktop_request_supported(&identity, "managed-focus"));
+  assert(!kms_desktop_request_supported(&identity, "app-wayland-hdr"));
+  assert(kms_desktop_request_supported(&identity, "app"));
+  assert(kms_desktop_request_supported(&identity, "audio-capture"));
+  assert(kms_desktop_request_supported(&identity, "display-observe"));
+  assert(kms_desktop_request_supported(&identity, "provider-steam-scan"));
   // Steam and Lutris launches need the bound Xwayland display.
   char *steam[] = {"broker", "steam", "3259780", NULL};
   char *lutris[] = {"broker", "lutris", "7", NULL};
@@ -66,19 +66,19 @@ int main(void) {
     assert(execute_request(launches[i].argc, launches[i].args, &identity, getgid()) == 126);
     assert(identity_boundary_calls == 0);
   }
-  assert(!hyprland_request_supported(&identity, "steam-direct"));
+  assert(!kms_desktop_request_supported(&identity, "steam-direct"));
   // systemd applies UnsetEnvironment= after --setenv assignments, so the unit
   // may drop only what the record does not set itself.
-  assert(!strcmp(hyprland_unset_environment(&identity), "--property=UnsetEnvironment=DISPLAY XAUTHORITY"));
+  assert(!strcmp(kms_desktop_unset_environment(&identity), "--property=UnsetEnvironment=DISPLAY XAUTHORITY"));
   strcpy(identity.x_display, ":0");
-  assert(!strcmp(hyprland_unset_environment(&identity), "--property=UnsetEnvironment=XAUTHORITY"));
+  assert(!strcmp(kms_desktop_unset_environment(&identity), "--property=UnsetEnvironment=XAUTHORITY"));
   for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); ++i) {
     identity_boundary_calls = 0;
     assert(execute_request(launches[i].argc, launches[i].args, &identity, getgid()) == 126);
     assert(identity_boundary_calls == 1);
   }
-  assert(hyprland_request_supported(&identity, "steam-direct"));
-  assert(!hyprland_request_supported(&identity, "lutris-wayland-hdr"));
+  assert(kms_desktop_request_supported(&identity, "steam-direct"));
+  assert(!kms_desktop_request_supported(&identity, "lutris-wayland-hdr"));
   identity.x_display[0] = 0;
   strcpy(identity.backend, "kwin");
   identity.compositor[0] = 0;

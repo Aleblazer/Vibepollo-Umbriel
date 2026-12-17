@@ -61,7 +61,7 @@ fixture_invocation=abcdef1234567890abcdef1234567890
 if session_is_ready; then fail_test 'replacement compositor accepted under old invocation'; fi
 fixture_invocation=${candidate_compositor%%-*}
 fixture_invocation=00000000000000000000000000000000
-if hyprland_invocation; then fail_test 'zero invocation admitted'; fi
+if compositor_invocation; then fail_test 'zero invocation admitted'; fi
 fixture_invocation=${candidate_compositor%%-*}
 candidate_backend=kwin
 fixture_credential_ok=0
@@ -131,30 +131,30 @@ read_session_record() {
 read_user_environment || fail_test 'published UWSM environment rejected'
 [[ -z "$candidate_xdisplay" && -z "$candidate_xauthority" && ! -s "$probes" ]] ||
   fail_test 'published DISPLAY trusted before compositor binding'
-hyprland_bind_xdisplay
+compositor_bind_xdisplay
 [[ "$candidate_xdisplay" == :0 && $(cat "$probes") == /proc/42/root/tmp/.X11-unix/X0 ]] ||
   fail_test 'compositor-served Xwayland display rejected'
 [[ -z "$candidate_xauthority" ]] || fail_test 'Hyprland imported an Xauthority path'
 fixture_x_peer=42-124
-hyprland_bind_xdisplay
+compositor_bind_xdisplay
 [[ -z "$candidate_xdisplay" ]] || fail_test 'X socket of a reused compositor PID accepted'
 fixture_x_status=1
-hyprland_bind_xdisplay
+compositor_bind_xdisplay
 [[ -z "$candidate_xdisplay" ]] || fail_test 'display admitted although its first probe failed'
 # A transient probe failure keeps the display proven for this same compositor;
 # otherwise the controller would stop the host and its stream.
 fixture_x_status=1 fixture_bound_xdisplay=:0
-hyprland_bind_xdisplay
+compositor_bind_xdisplay
 [[ "$candidate_xdisplay" == :0 ]] || fail_test 'transient X probe failure revoked the bound display'
 fixture_bound_compositor=1234567890abcdef1234567890abcdef-43-123
-hyprland_bind_xdisplay
+compositor_bind_xdisplay
 [[ -z "$candidate_xdisplay" ]] || fail_test 'display retained across a compositor replacement'
 fixture_bound_compositor=$candidate_compositor fixture_bound_xdisplay=''
 fixture_x_status=0 fixture_x_peer=42-123
 for fixture_published in localhost:0 ':0/../X1'; do
   : >"$probes"
   read_user_environment || fail_test "published environment rejected for DISPLAY=$fixture_published"
-  hyprland_bind_xdisplay
+  compositor_bind_xdisplay
   [[ -z "$candidate_xdisplay" && ! -s "$probes" ]] || fail_test "malformed DISPLAY probed or accepted: $fixture_published"
 done
 )
@@ -178,7 +178,7 @@ printf 'PASS: Hyprland Xwayland display bound to the compositor socket peer\n'
   if read_desktop_backend "$settings" >/dev/null 2>&1; then fail_test 'duplicate backend policy accepted'; fi
   printf 'desktop_user=fixture\ndesktop_backend=other\n' >"$settings"
   if read_desktop_backend "$settings" >/dev/null 2>&1; then fail_test 'unknown backend accepted'; fi
-  [[ $(hyprland_host_overrides) == $'capture=kms\nvirtual_display_mode=disabled' ]] || fail_test 'Hyprland host overrides changed'
+  [[ $(kms_desktop_host_overrides) == $'capture=kms\nvirtual_display_mode=disabled' ]] || fail_test 'Hyprland host overrides changed'
 )
 printf 'PASS: package policy compatibility and explicit KMS launch options\n'
 

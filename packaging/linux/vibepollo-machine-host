@@ -72,7 +72,7 @@ read_desktop_user() {
     case "$key" in
       desktop_user) [[ -z "$selected" ]] || { fail 'multiple desktop users selected'; return 1; }; selected=$value ;;
       desktop_backend)
-        ((backend_seen == 0)) && { [[ "$value" == kwin ]] || kms_desktop_backend "$value"; } ||
+        ((backend_seen == 0)) && { [[ "$value" == kwin || "$value" == auto ]] || kms_desktop_backend "$value"; } ||
           { fail 'invalid desktop backend'; return 1; }
         backend_seen=1
         ;;

@@ -79,6 +79,22 @@ kms_desktop_label() {
   esac
 }
 
+# desktop_backend=auto selects the backend for each desktop login from
+# logind's Desktop, which the display manager takes from the session entry's
+# DesktopNames. Desktops without a dedicated backend keep the KWin path, so
+# Plasma and every unrecognised session behave as with desktop_backend=kwin.
+select_session_backend() {
+  local desktop=$1
+  if [[ "$desktop_backend" != auto ]]; then
+    candidate_backend=$desktop_backend
+    return 0
+  fi
+  case "$desktop" in
+    Umbriel|umbriel) candidate_backend=umbriel-kms ;;
+    *) candidate_backend=kwin ;;
+  esac
+}
+
 # Prints the fixed compositor unit and session target for a KMS backend.
 kms_compositor_units() {
   case "$1" in
@@ -168,7 +184,7 @@ read_settings() {
         desktop_user=$value
         ;;
       desktop_backend)
-        ((backend_seen == 0)) && { [[ "$value" == kwin ]] || kms_desktop_backend "$value"; } || return 1
+        ((backend_seen == 0)) && { [[ "$value" == kwin || "$value" == auto ]] || kms_desktop_backend "$value"; } || return 1
         desktop_backend=$value
         backend_seen=1
         ;;
@@ -192,7 +208,7 @@ loginctl_session_properties() {
     /usr/bin/loginctl show-session "$session" --no-pager \
       --property=User --property=Name --property=Seat --property=Remote \
       --property=Type --property=Class --property=Active --property=State \
-      --property=Service 2>/dev/null
+      --property=Service --property=Desktop 2>/dev/null
 }
 
 rejected_session=''
@@ -202,6 +218,7 @@ observe_active_session() {
   rejected_session=''
   local observed_user='' observed_name='' observed_seat='' observed_remote=''
   local observed_type='' observed_class='' observed_active='' observed_state='' observed_service=''
+  local observed_desktop='' desktop_seen=0
   local entry
   clear_candidate
   candidate_session=$(loginctl_active_session) || return 1
@@ -221,6 +238,7 @@ observe_active_session() {
       Active) [[ -z "$observed_active" ]] || return 1; observed_active=$value ;;
       State) [[ -z "$observed_state" ]] || return 1; observed_state=$value ;;
       Service) [[ -z "$observed_service" ]] || return 1; observed_service=$value ;;
+      Desktop) ((desktop_seen == 0)) || return 1; desktop_seen=1; observed_desktop=$value ;;
       *) return 1 ;;
     esac
   done <<<"$properties"
@@ -231,7 +249,7 @@ observe_active_session() {
   IFS=: read -r candidate_user _ candidate_uid candidate_gid _ candidate_home _ <<<"$entry"
   [[ "$candidate_user" == "$observed_name" && "$candidate_uid" == "$observed_user" &&
      "$candidate_gid" =~ ^[0-9]+$ && "$candidate_home" == /* ]] || return 1
-  [[ "$candidate_role" != desktop ]] || candidate_backend=$desktop_backend
+  [[ "$candidate_role" != desktop ]] || select_session_backend "$observed_desktop"
   candidate_runtime=/run/user/$candidate_uid
   [[ -d "$candidate_runtime" && ! -L "$candidate_runtime" ]] || return 1
   [[ $(/usr/bin/stat -c '%u' -- "$candidate_runtime") == "$candidate_uid" ]] || return 1

@@ -93,6 +93,7 @@
   #include "platform/linux/routed_link.h"
   #include "platform/linux/mangohud_policy.h"
   #include "src/platform/linux/display_backend.h"
+  #include "src/platform/linux/session_backend.h"
   #include "platform/linux/display_power.h"
   #include "platform/linux/private_display_resume_policy.h"
 #endif
@@ -661,6 +662,11 @@ namespace nvhttp {
                                  launch_session->client_uuid : launch_session->normal_vdd_owner_uuid;
       const auto mode = launch_session->virtual_display_mode_override.value_or(config::video.virtual_display_mode);
       if (!launch_session->virtual_display || mode == config::video_t::virtual_display_mode_e::shared || launch_session->role != remote_session::role_e::game) {
+        return linux_normal_identity_result_e::not_needed;
+      }
+      // A KMS desktop's stream output belongs to its compositor and the display
+      // backend (Umbriel); there is no KScreen connector pool to reserve from.
+      if (platf::linux_display::kms_desktop_session()) {
         return linux_normal_identity_result_e::not_needed;
       }
       if (launch_session->normal_vdd_identity_token != 0) {

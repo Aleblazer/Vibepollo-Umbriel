@@ -1,4 +1,4 @@
-# Edit on GitHub: https://github.com/Nonary/Vibepollo/blob/master/packaging/linux/Arch/PKGBUILD
+# Edit on GitHub: https://github.com/Aleblazer/Vibepollo-Umbriel/blob/master/packaging/linux/Arch/PKGBUILD
 # Reference: https://wiki.archlinux.org/title/PKGBUILD
 
 ## options
@@ -177,8 +177,8 @@ build() {
       -D SUNSHINE_EXECUTABLE_PATH=/usr/bin/vibepollo
       -D SUNSHINE_ASSETS_DIR="share/vibepollo"
       -D SUNSHINE_PUBLISHER_NAME='Nonary'
-      -D SUNSHINE_PUBLISHER_WEBSITE='https://github.com/Nonary/Vibepollo'
-      -D SUNSHINE_PUBLISHER_ISSUE_URL='https://github.com/Nonary/Vibepollo/issues'
+      -D SUNSHINE_PUBLISHER_WEBSITE='https://github.com/Aleblazer/Vibepollo-Umbriel'
+      -D SUNSHINE_PUBLISHER_ISSUE_URL='https://github.com/Aleblazer/Vibepollo-Umbriel/issues'
     )
 
     if [[ "${_use_cuda::1}" != "t" ]]; then

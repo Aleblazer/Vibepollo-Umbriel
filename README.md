@@ -1,5 +1,13 @@
 # Vibepollo
 
+> **This is Vibepollo-Umbriel**, a fork of [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo)
+> maintained with a focus on the [Umbriel](https://docs.noctalia.dev/umbriel/) Wayland compositor on Linux.
+> It adds Umbriel as a desktop backend for the Linux session controller: KMS capture of Umbriel outputs,
+> virtual stream outputs sized to the client (optionally the only enabled output while streaming),
+> resizing on resume (`umbriel_resize_on_resume`) and HDR. See [docs/linux/umbriel.md](docs/linux/umbriel.md)
+> and [docs/linux/umbriel-virtual-output.md](docs/linux/umbriel-virtual-output.md).
+> Everything else follows upstream Vibepollo; report Umbriel issues here and other issues upstream.
+
 ## What is Vibepollo?
 
 Vibepollo is an AI‑enhanced version of Apollo, a popular remote streaming application. It intends to integrate all scripts from myself (Nonary) and more.

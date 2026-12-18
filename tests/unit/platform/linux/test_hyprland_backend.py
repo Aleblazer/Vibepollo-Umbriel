@@ -84,6 +84,7 @@ int constructions=0;
 std::vector<std::string> umbriel_log;
 std::optional<active_t> journal;
 std::set<std::string> connected;
+bool hdr_on=false;
 stream_outputs_t &stream_outputs() {
  static stream_outputs_t outputs = [] {
   ++constructions;
@@ -93,10 +94,10 @@ stream_outputs_t &stream_outputs() {
   ops.set_connected=[](const std::string& c,bool on){ umbriel_log.push_back((on?"connect ":"disconnect ")+c); if(on) connected.insert(c); else connected.erase(c); return true; };
   ops.list_outputs=[]() -> std::optional<std::vector<output_t>> {
    std::vector<output_t> list {{"DP-2","LG SDQHD",true,0,0,2560,2560,2880,59982,{}}};
-   for(const auto& c : connected) list.push_back({c,"VBS "+c,true,6400,0,2184,2184,1968,120000,{{2184,1968,120000},{1920,1080,120000}}});
+   for(const auto& c : connected) list.push_back({c,"VBS "+c,true,6400,0,2184,2184,1968,120000,{{2184,1968,120000},{1920,1080,120000}},hdr_on});
    return list; };
-  ops.set=[](const std::string& n,const std::string& k,const std::string& v){ umbriel_log.push_back("set "+n+" "+k+" "+v); return true; };
-  ops.unset=[](const std::string& n,const std::string& k){ umbriel_log.push_back("unset "+n+" "+k); return true; };
+  ops.set=[](const std::string& n,const std::string& k,const std::string& v){ umbriel_log.push_back("set "+n+" "+k+" "+v); if(k=="hdr") hdr_on=v=="on"; return true; };
+  ops.unset=[](const std::string& n,const std::string& k){ umbriel_log.push_back("unset "+n+" "+k); if(k=="hdr") hdr_on=false; return true; };
   ops.sleep=[](std::chrono::milliseconds){};
   ops.record=[](const active_t& a){ journal=a; };
   return stream_outputs_t {ops, {[]{ return journal; }, []{ journal.reset(); }}, []{ return std::vector<std::string> {"Virtual-1","Virtual-2"}; }};
@@ -209,11 +210,12 @@ int main() {
  setenv("VIBEPOLLO_SESSION_BACKEND","umbriel-kms",1);
  assert(&linux_display::backend()==&backend && linux_display::kms_desktop_session());
  assert(std::string(backend.capabilities().backend_name)=="umbriel-kms-physical-sdr");
- // Umbriel advertises SDR stream outputs while managed connectors exist.
+ // Umbriel advertises HDR-capable stream outputs while managed connectors exist.
  assert(backend.capabilities().independent_outputs && backend.capabilities().independent_outputs_ready);
- assert(!backend.capabilities().independent_outputs_hdr);
+ assert(backend.capabilities().independent_outputs_hdr);
  linux_private_display::pool.clear();
  assert(backend.capabilities().independent_outputs && !backend.capabilities().independent_outputs_ready);
+ assert(!backend.capabilities().independent_outputs_hdr);
  linux_private_display::pool={"Virtual-1","Virtual-2"};
  outputs={"Virtual-1", "DP-1", "Reserved-1", "DP-2"};
  // A stale journal from a host that stopped without releasing is undone first.
@@ -281,8 +283,23 @@ int main() {
  linux_umbriel::umbriel_log.clear();
  assert(backend.revert() && linux_umbriel::umbriel_log.front()=="unset LG SDQHD enabled" && linux_umbriel::connected.empty());
  assert(backend.revert());  // nothing left to undo
- // HDR capture stays refused, virtual or not.
- session={}; session.virtual_display=true; session.hdr=true;
+ // An HDR request switches the stream output to HDR once Umbriel confirms it.
+ linux_umbriel::umbriel_log.clear(); session={}; session.virtual_display=true; session.hdr=true;
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && session.virtual_display_hdr_enabled==true);
+ assert(linux_umbriel::umbriel_log.back()=="set VBS Virtual-1 hdr on" && linux_umbriel::stream_outputs().hdr_connector()=="Virtual-1");
+ // Another session cannot share it in SDR; the owner can switch it back.
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,false,true).error.find("is streaming in HDR")!=std::string::npos);
+ assert(session.virtual_display_failed && linux_umbriel::connected.contains("Virtual-1"));
+ linux_umbriel::umbriel_log.clear(); session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && session.virtual_display_hdr_enabled==false);
+ // Same size, so only HDR changes: no mode admission, no reconnect.
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"set VBS Virtual-1 hdr off"}));
+ assert(!linux_umbriel::stream_outputs().hdr_connector());
+ linux_umbriel::umbriel_log.clear();
+ assert(backend.revert() && linux_umbriel::umbriel_log.front()=="unset VBS Virtual-1 hdr" && !linux_umbriel::hdr_on);
+ // HDR capture of a physical output stays refused.
+ session={}; session.output_name_override="DP-1"; session.hdr=true;
  assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS supports SDR capture only"));
  assert(linux_umbriel::connected.empty());
  outputs={"/dev/dri/card0:Virtual-1"};

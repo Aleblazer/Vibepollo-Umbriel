@@ -56,6 +56,7 @@ namespace platf::linux_display {
           rtsp_stream::effective_display_refresh_millihz(session),
           session.virtual_display_layout_override.value_or(config::video.virtual_display_layout) ==
             config::video_t::virtual_display_layout_e::exclusive,
+          rtsp_stream::hdr_capture_required(session, config::video),
         };
         std::string reason;
         const auto connector = linux_umbriel::stream_outputs().acquire(request, allow_mode_change, reason);
@@ -70,12 +71,12 @@ namespace platf::linux_display {
           BOOST_LOG(error) << "Umbriel virtual output: " << reason;
           return {false, {}, "Umbriel could not add a stream output: " + reason};
         }
-        BOOST_LOG(info) << "Umbriel virtual output: streaming " << *connector << " for client '" << session.client_name << "'";
+        BOOST_LOG(info) << "Umbriel virtual output: streaming " << *connector << (request.hdr ? " in HDR" : "") << " for client '" << session.client_name << "'";
         session.output_name_override = *connector;
         session.virtual_display = true;
         session.virtual_display_failed = false;
         session.virtual_display_device_id = *connector;
-        session.virtual_display_hdr_enabled = false;
+        session.virtual_display_hdr_enabled = linux_umbriel::stream_outputs().hdr_connector() == connector;
         session.virtual_display_ready_since = std::chrono::steady_clock::now();
         return {true, *connector, {}};
       }
@@ -108,10 +109,6 @@ namespace platf::linux_display {
         const bool virtual_requested = session.virtual_display ||
           session.client_virtual_display_override.value_or(session.client_requests_virtual_display) ||
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
-        if (rtsp_stream::hdr_capture_required(session, config::video)) {
-          session.virtual_display_failed = true;
-          return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
-        }
         if (virtual_requested && umbriel()) {
           // As on KWin, a shared output, another streaming session or disabled
           // display changes keep the active output's mode. A resume passes
@@ -121,6 +118,12 @@ namespace platf::linux_display {
                               config::video_t::virtual_display_mode_e::shared;
           const bool changes = allow_display_changes || config::video.umbriel_resize_on_resume;
           return prepare_virtual(session, no_active_sessions && changes && !shared);
+        }
+        // Only an Umbriel stream output is switched to HDR; physical outputs
+        // stay SDR because the compositor can change their HDR state at will.
+        if (rtsp_stream::hdr_capture_required(session, config::video)) {
+          session.virtual_display_failed = true;
+          return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
         }
         if (virtual_requested) {
           session.virtual_display_failed = true;
@@ -151,8 +154,12 @@ namespace platf::linux_display {
       capabilities_t capabilities() const override {
         const std::string_view selected = kms_desktop_label();
         if (selected == "Hyprland") return {"hyprland-kms-physical-sdr"};
-        // Umbriel stream outputs are SDR; the name keeps the controller's capability check.
-        if (selected == "Umbriel") return {"umbriel-kms-physical-sdr", true, !linux_private_display::kms_desktop_connector_pool().empty(), false};
+        // Umbriel stream outputs can be HDR; physical outputs stay SDR. The name
+        // keeps the controller's capability check.
+        if (selected == "Umbriel") {
+          const bool pool = !linux_private_display::kms_desktop_connector_pool().empty();
+          return {"umbriel-kms-physical-sdr", true, pool, pool};
+        }
         return {"unknown"};
       }
 

@@ -9,7 +9,7 @@ client or application asks for a virtual display (see [umbriel.md](umbriel.md)).
 
 Give an Umbriel desktop session the same stream display the KWin path has: a
 dedicated output sized to the client, optionally the only enabled output while
-streaming, restored when the stream ends, and later HDR.
+streaming, restored when the stream ends, and HDR when the client asks.
 
 ## Approach: a hot-plugged `vibeshine_drm` connector
 
@@ -45,7 +45,7 @@ without the kernel module.
 | Sequencing | `umbriel_virtual_output.h` (`activate`, `deactivate`, `stream_outputs_t`) | **done** |
 | Session backend | `kms_desktop_backend_t` (display_backend.cpp): virtual path, capture of the active output, revert and delayed revert, Umbriel only | **done** |
 | Restore after host crash | journal `<appdata>/umbriel_virtual_output.json`, written before each step and undone on the next start | **done** |
-| HDR | `output."<name>".hdr = "on"` on the virtual output plus the existing vkms HDR EDID and colorop support | later |
+| HDR | `output."<name>".hdr = "on"` on the virtual output, confirmed through `hdr_active`; capture accepts PQ on that output only | done, not yet live-tested |
 | Noctalia plugin | optional companion, see below | not started |
 
 ### Why runtime overrides
@@ -87,8 +87,19 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
    delay cancels the removal.
 
 Any failure in steps 1–3 undoes what was already done, and the session fails
-with the reason. Native HDR requests are still refused. The primary/isolated
-layouts are treated as `extended`.
+with the reason. The primary/isolated layouts are treated as `extended`.
+
+HDR: when the client asks for HDR (and the app does not force SDR), the last
+override is `hdr "on"`; the host waits until `umbriel outputs` reports
+`hdr_active` (Umbriel enables HDR only after a test commit succeeds) and fails
+the launch if it never does. A stream output already in HDR is switched off
+for an SDR client. A resume that changes only HDR switches it without a
+reconnect, and a session that would share the output at the other HDR state
+is refused rather than mixed. KMS capture on a KMS desktop still accepts only
+verified SDR, except on this one output while the host holds it in HDR, where
+validated PQ metadata is accepted and metadata changes reinitialize capture as
+they do on KWin. HDR on physical outputs stays refused: Umbriel can switch
+them on its own (`hdr = "auto"`).
 
 `virtual_display_mode` stays `disabled` in the machine host override, so the
 host never creates an output on its own; the controller and broker identity

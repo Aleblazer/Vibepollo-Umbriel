@@ -75,7 +75,7 @@ Capture stays on that connector for the whole stream. If it powers off (idle
 DPMS or `umbriel msg dpms-off`), the stream pauses and resumes when the output
 comes back; it never moves to another monitor.
 
-Virtual stream outputs (SDR): when a client or application asks for a
+Virtual stream outputs: when a client or application asks for a
 virtual display, the host connects a free managed `Virtual-N` connector at the
 client's mode, waits for Umbriel to add it, places it right of the other
 outputs and streams it. With `virtual_display_layout = exclusive` the other
@@ -84,11 +84,13 @@ overrides (`umbriel config set`), so `config.toml` is never edited, and it is
 undone when the stream ends or after the configured revert delay. A resume
 keeps the output's size unless `dd_config_revert_on_disconnect` is enabled;
 set `umbriel_resize_on_resume = enabled` to have it follow a client that
-resumes at another size (for example a foldable phone). See
+resumes at another size (for example a foldable phone). An HDR client gets
+the stream output in HDR: the virtual connector offers HDR10, and the host
+turns HDR on for it only and checks that Umbriel did. See
 [umbriel-virtual-output.md](umbriel-virtual-output.md).
 
-Not yet supported: HDR streams, display mode, layout and power changes on
-physical outputs, touchscreen mapping and application focus. These requests
+Not yet supported: HDR capture of physical outputs, display mode, layout and
+power changes on physical outputs, touchscreen mapping and application focus. These requests
 fail with an explanation, as with Hyprland.
 
 Before calling a machine supported, test greeter → Umbriel → logout, Plasma ↔

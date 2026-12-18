@@ -136,6 +136,10 @@ A Moonlight-family client launched Desktop with its virtual screen option at
 - Ending the app scheduled removal after the 3 s app-end delay; it unset
   every override, both physical outputs came back, and `Virtual-1` was
   disconnected.
+- With `umbriel_resize_on_resume = enabled`, resuming from a foldable at
+  1968x2184 moved the active `Virtual-1` from 2184x1968: the mode was
+  admitted, the output reconnected (about 0.3 s) and capture matched the
+  client size. Without the option a resume kept the old size, as designed.
 
 ## Open questions
 

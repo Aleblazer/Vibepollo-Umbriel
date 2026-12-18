@@ -33,6 +33,14 @@ namespace platf::linux_umbriel {
     std::uint32_t width {0};  ///< Current mode.
     std::uint32_t height {0};
     std::uint32_t refresh_millihz {0};
+
+    struct mode_t {
+      std::uint32_t width {0};
+      std::uint32_t height {0};
+      std::uint32_t refresh_millihz {0};
+    };
+
+    std::vector<mode_t> modes;  ///< Every mode the connector advertises.
   };
 
   struct request_t {
@@ -65,6 +73,8 @@ namespace platf::linux_umbriel {
     std::function<void(std::chrono::milliseconds)> sleep;
     /// Persist what must be undone, before each step that adds to it. Optional.
     std::function<void(const active_t &)> record;
+    /// Report a step worth knowing about in a live log. Optional.
+    std::function<void(const std::string &)> note;
   };
 
   /** Umbriel's mode syntax, WIDTHxHEIGHT@RATE with at most three decimals. */
@@ -86,6 +96,12 @@ namespace platf::linux_umbriel {
       right = std::max(right, output.x + output.logical_width);
     }
     return std::to_string(right) + ",0";
+  }
+
+  inline bool advertises(const output_t &output, const request_t &request) {
+    return std::ranges::any_of(output.modes, [&](const auto &mode) {
+      return mode.width == request.width && mode.height == request.height && mode.refresh_millihz == request.refresh_millihz;
+    });
   }
 
   inline const output_t *find_output(const std::vector<output_t> &outputs, const std::string &connector) {
@@ -112,9 +128,14 @@ namespace platf::linux_umbriel {
   inline constexpr std::chrono::milliseconds publication_interval {50};
 
   /**
-   * Connect the first free connector of @p pool at the requested mode, wait for
-   * Umbriel to publish it and arrange it. On failure everything already done is
-   * undone and @p error says why.
+   * Connect the first free connector of @p pool, admit the requested mode on
+   * it, wait for Umbriel to publish it with that mode and arrange it. On
+   * failure everything already done is undone and @p error says why.
+   *
+   * The vkms broker admits a mode only on a connector the caller has
+   * connected, and changes the live connector's mode list. If Umbriel lists
+   * the output without the new mode, one reconnect makes it read the list
+   * again; the requested mode survives the reconnect.
    */
   inline std::optional<active_t> activate(
     const operations_t &operations,
@@ -122,6 +143,10 @@ namespace platf::linux_umbriel {
     const request_t &request,
     std::string &error
   ) {
+    const auto mode = mode_value(request.width, request.height, request.refresh_millihz);
+    const auto note = [&](const std::string &text) {
+      if (operations.note) operations.note(text);
+    };
     active_t active;
     for (const auto &connector : pool) {
       if (operations.connector_free(connector)) {
@@ -133,25 +158,45 @@ namespace platf::linux_umbriel {
       error = "no free virtual connector";
       return std::nullopt;
     }
-    if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
-      error = "the connector mode " + mode_value(request.width, request.height, request.refresh_millihz) + " was refused";
-      return std::nullopt;
-    }
     if (operations.record) operations.record(active);
     if (!operations.set_connected(active.connector, true)) {
       error = "connecting " + active.connector + " failed";
       return std::nullopt;
     }
+    if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
+      error = "the connector mode " + mode + " was refused";
+      (void) deactivate(operations, active);
+      return std::nullopt;
+    }
 
     std::optional<std::vector<output_t>> outputs;
     const output_t *published = nullptr;
-    for (int poll = 0; poll < publication_polls && !published; ++poll) {
-      if (poll) operations.sleep(publication_interval);
-      outputs = operations.list_outputs();
-      published = outputs ? find_output(*outputs, active.connector) : nullptr;
+    const auto wait = [&] {
+      published = nullptr;
+      for (int poll = 0; poll < publication_polls; ++poll) {
+        if (poll) operations.sleep(publication_interval);
+        outputs = operations.list_outputs();
+        published = outputs ? find_output(*outputs, active.connector) : nullptr;
+        if (published && !published->config_name.empty() && advertises(*published, request)) return true;
+      }
+      return false;
+    };
+    if (!wait() && published && !published->config_name.empty()) {
+      note(active.connector + " was published without " + mode + "; reconnecting it so Umbriel reads the new mode list");
+      if (!operations.set_connected(active.connector, false) || !operations.set_connected(active.connector, true)) {
+        error = "reconnecting " + active.connector + " failed";
+        (void) deactivate(operations, active);
+        return std::nullopt;
+      }
+      (void) wait();
     }
     if (!published || published->config_name.empty()) {
       error = "Umbriel did not publish " + active.connector;
+      (void) deactivate(operations, active);
+      return std::nullopt;
+    }
+    if (!advertises(*published, request)) {
+      error = "Umbriel does not offer " + mode + " on " + active.connector;
       (void) deactivate(operations, active);
       return std::nullopt;
     }
@@ -166,7 +211,7 @@ namespace platf::linux_umbriel {
     bool ok = apply(active.config_name, "position", placement(*outputs, active.connector));
     if (ok && (published->width != request.width || published->height != request.height ||
                published->refresh_millihz != request.refresh_millihz)) {
-      ok = apply(active.config_name, "mode", mode_value(request.width, request.height, request.refresh_millihz));
+      ok = apply(active.config_name, "mode", mode);
     }
     if (ok && !published->enabled) ok = apply(active.config_name, "enabled", "true");
     if (ok && request.exclusive) {
@@ -182,6 +227,7 @@ namespace platf::linux_umbriel {
     }
     return active;
   }
+
   struct journal_t {
     std::function<std::optional<active_t>()> load;
     std::function<void()> clear;

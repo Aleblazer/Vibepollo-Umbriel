@@ -10,44 +10,57 @@ program = r'''
 #include "src/platform/linux/umbriel_virtual_output.h"
 #include <cassert>
 #include <iostream>
-#include <map>
 #include <set>
 
 using namespace platf::linux_umbriel;
+using output_mode = output_t::mode_t;
 
+// Models the vkms broker (modes only on a connected connector the caller owns;
+// the requested mode survives a reconnect) and Umbriel (an output per connected
+// connector, reading the mode list when it appears and, if live_catalog, on change).
 struct fake_t {
-  std::vector<std::string> log;
+  std::vector<std::string> log, notes;
   std::set<std::string> busy;
   std::vector<output_t> physical {
-    {"HDMI-A-2", "LG Electronics LG TV SSCR2 0x01010101", true, 0, 360, 3840, 3840, 2160, 120000},
-    {"DP-2", "LG Electronics LG SDQHD SN0000000001", true, 3840, 0, 2560, 2560, 2880, 59982},
+    {"HDMI-A-2", "LG Electronics LG TV SSCR2 0x01010101", true, 0, 360, 3840, 3840, 2160, 120000, {}},
+    {"DP-2", "LG Electronics LG SDQHD SN0000000001", true, 3840, 0, 2560, 2560, 2880, 59982, {}},
   };
-  std::optional<output_t> virtual_output;
-  int publish_after = 0;  // list_outputs calls before the connector appears
-  int polls = 0;
-  bool refuse_mode = false, refuse_connect = false, never_publish = false;
+  const std::vector<output_mode> catalog {{2184, 1968, 120000}, {1920, 1080, 60000}};
+  std::string connected;
+  std::optional<output_mode> requested;  // persists in configfs across reconnects
+  std::vector<output_mode> published_modes;
+  int publish_after = 0, polls = 0;
+  bool live_catalog = true, ignore_mode = false, refuse_connect = false, never_publish = false, refuse_reconnect = false;
+  int connects = 0;
   std::string fail_set_key;
-  std::uint32_t published_width = 0, published_height = 0, published_refresh = 0;
+
+  void publish() {
+    published_modes = catalog;
+    if (requested && !ignore_mode) published_modes.push_back(*requested);
+  }
 
   operations_t operations() {
     operations_t ops;
-    ops.connector_free = [this](const std::string &c) { return !busy.contains(c); };
+    ops.connector_free = [this](const std::string &c) { return !busy.contains(c) && connected != c; };
     ops.request_mode = [this](const std::string &c, std::uint32_t w, std::uint32_t h, std::uint32_t r) {
       log.push_back("mode " + c + " " + mode_value(w, h, r));
-      published_width = w; published_height = h; published_refresh = r;
-      return !refuse_mode;
+      if (connected != c) return false;  // "connector not owned by caller"
+      requested = output_mode {w, h, r};
+      if (live_catalog) publish();
+      return true;
     };
     ops.set_connected = [this](const std::string &c, bool on) {
       log.push_back(std::string(on ? "connect " : "disconnect ") + c);
-      if (refuse_connect && on) return false;
-      if (on && !never_publish) virtual_output = output_t {c, "VBS Vibeshine HDR 0x00000001", true, 6400, 0,
-        (int) published_width, published_width, published_height, published_refresh};
-      if (!on) virtual_output.reset();
+      if (on && (refuse_connect || (refuse_reconnect && connects > 0))) return false;
+      if (on) { ++connects; connected = c; publish(); } else connected.clear();
       return true;
     };
     ops.list_outputs = [this]() -> std::optional<std::vector<output_t>> {
       auto outputs = physical;
-      if (virtual_output && polls++ >= publish_after) outputs.push_back(*virtual_output);
+      if (!connected.empty() && !never_publish && polls++ >= publish_after) {
+        output_t output {connected, "VBS Vibeshine HDR 0x00000001", true, 6400, 0, 2184, 2184, 1968, 120000, published_modes};
+        outputs.push_back(output);
+      }
       return outputs;
     };
     ops.set = [this](const std::string &n, const std::string &k, const std::string &v) {
@@ -59,6 +72,7 @@ struct fake_t {
       return true;
     };
     ops.sleep = [this](std::chrono::milliseconds) { log.push_back("sleep"); };
+    ops.note = [this](const std::string &text) { notes.push_back(text); };
     return ops;
   }
 };
@@ -72,64 +86,81 @@ int main() {
   assert(mode_value(2560, 1440, 59940) == "2560x1440@59.94");
   assert(mode_value(1280, 720, 59001) == "1280x720@59.001");
 
-  {  // Success: mode requested, connected, published after two polls, placed right of DP-2.
+  {  // Connected first, then the mode; published after two polls; placed right of DP-2.
     fake_t fake; fake.publish_after = 2; std::string error;
     const auto active = activate(fake.operations(), pool, {2184, 1968, 120000, false}, error);
     assert(active && error.empty());
     assert(active->connector == "Virtual-1" && active->config_name == vbs);
-    const std::vector<std::string> expected {"mode Virtual-1 2184x1968@120", "connect Virtual-1", "sleep", "sleep",
+    const std::vector<std::string> expected {"connect Virtual-1", "mode Virtual-1 2184x1968@120", "sleep", "sleep",
       "set " + vbs + " position 6400,0"};
-    assert(fake.log == expected);
+    assert(fake.log == expected && fake.notes.empty());
     assert((active->overrides == std::vector<override_t> {{vbs, "position"}}));
     fake.log.clear();
     assert(deactivate(fake.operations(), *active));
     assert((fake.log == std::vector<std::string> {"unset " + vbs + " position", "disconnect Virtual-1"}));
+  }
+  {  // A mode outside the default catalog: Umbriel picks it up live, the mode is set explicitly.
+    fake_t fake; std::string error;
+    const auto active = activate(fake.operations(), pool, {1704, 1072, 90000, false}, error);
+    assert(active && fake.notes.empty());
+    assert(fake.log.back() == "set " + vbs + " mode 1704x1072@90");
+  }
+  {  // Umbriel keeps the old mode list: one reconnect, then the mode is offered.
+    fake_t fake; fake.live_catalog = false; std::string error;
+    const auto active = activate(fake.operations(), pool, {1704, 1072, 90000, false}, error);
+    assert(active && fake.notes.size() == 1 && fake.notes[0].find("reconnecting") != std::string::npos);
+    assert(std::count(fake.log.begin(), fake.log.end(), "connect Virtual-1") == 2);
+    assert(std::count(fake.log.begin(), fake.log.end(), "disconnect Virtual-1") == 1);
+    assert(std::count(fake.log.begin(), fake.log.end(), "sleep") == publication_polls - 1);
+    assert(fake.log.back() == "set " + vbs + " mode 1704x1072@90");
   }
   {  // A busy first connector is skipped; exclusive disables every physical output, undone newest first.
     fake_t fake; fake.busy = {"Virtual-1"}; std::string error;
     const auto active = activate(fake.operations(), pool, {1920, 1080, 60000, true}, error);
     assert(active && active->connector == "Virtual-2");
     assert(fake.log.back() == "set LG Electronics LG SDQHD SN0000000001 enabled false");
-    assert(active->overrides.size() == 3);
+    assert(active->overrides.size() == 4);  // position, mode, two outputs
     fake.log.clear();
     assert(deactivate(fake.operations(), *active));
     assert(fake.log.front() == "unset LG Electronics LG SDQHD SN0000000001 enabled");
-    assert(fake.log[2] == "unset " + vbs + " position" && fake.log.back() == "disconnect Virtual-2");
-  }
-  {  // Umbriel kept another mode: the requested one is set explicitly.
-    fake_t fake; std::string error;
-    auto ops = fake.operations();
-    auto list = ops.list_outputs;
-    ops.list_outputs = [&]() { auto outputs = list(); if (outputs) for (auto &o : *outputs) if (o.name == "Virtual-1") o.refresh_millihz = 60000; return outputs; };
-    const auto active = activate(ops, pool, {1920, 1080, 120000, false}, error);
-    assert(active && fake.log.back() == "set " + vbs + " mode 1920x1080@120");
+    assert(fake.log[3] == "unset " + vbs + " position" && fake.log.back() == "disconnect Virtual-2");
   }
   {  // Failures: nothing is left connected or overridden, and the reason is reported.
     fake_t none; none.busy = {"Virtual-1", "Virtual-2"}; std::string error;
     assert(!activate(none.operations(), pool, {1920, 1080, 60000, false}, error) && error == "no free virtual connector");
     assert(none.log.empty());
 
-    fake_t mode; mode.refuse_mode = true;
-    assert(!activate(mode.operations(), pool, {1920, 1080, 60000, false}, error));
-    assert(error.find("1920x1080@60") != std::string::npos && mode.log.size() == 1);
-
     fake_t connect; connect.refuse_connect = true;
     assert(!activate(connect.operations(), pool, {1920, 1080, 60000, false}, error));
-    assert(connect.log.back() == "connect Virtual-1");
+    assert((connect.log == std::vector<std::string> {"connect Virtual-1"}));
+
+    fake_t mode; auto ops = mode.operations();
+    ops.request_mode = [&](const std::string &, std::uint32_t, std::uint32_t, std::uint32_t) { mode.log.push_back("mode"); return false; };
+    assert(!activate(ops, pool, {1920, 1080, 60000, false}, error));
+    assert(error.find("1920x1080@60") != std::string::npos && mode.log.back() == "disconnect Virtual-1");
 
     fake_t silent; silent.never_publish = true;
     assert(!activate(silent.operations(), pool, {1920, 1080, 60000, false}, error));
     assert(error == "Umbriel did not publish Virtual-1" && silent.log.back() == "disconnect Virtual-1");
     assert(std::count(silent.log.begin(), silent.log.end(), "sleep") == publication_polls - 1);
+    assert(std::count(silent.log.begin(), silent.log.end(), "connect Virtual-1") == 1);  // nothing to reconnect
+
+    fake_t ignored; ignored.live_catalog = false; ignored.ignore_mode = true;
+    assert(!activate(ignored.operations(), pool, {1704, 1072, 90000, false}, error));
+    assert(error == "Umbriel does not offer 1704x1072@90 on Virtual-1" && ignored.log.back() == "disconnect Virtual-1");
+
+    fake_t reconnect; reconnect.live_catalog = false; reconnect.refuse_reconnect = true;
+    assert(!activate(reconnect.operations(), pool, {1704, 1072, 90000, false}, error));
+    assert(error == "reconnecting Virtual-1 failed" && reconnect.log.back() == "disconnect Virtual-1");
 
     fake_t set; set.fail_set_key = "enabled";
     assert(!activate(set.operations(), pool, {1920, 1080, 60000, true}, error));
-    // The refused set is still unset, then the earlier position, then disconnect.
+    // The refused set is still unset, then the earlier ones, then disconnect.
     const std::vector<std::string> tail {"unset LG Electronics LG TV SSCR2 0x01010101 enabled",
-      "unset " + vbs + " position", "disconnect Virtual-1"};
-    assert(std::equal(tail.begin(), tail.end(), set.log.end() - 3));
+      "unset " + vbs + " mode", "unset " + vbs + " position", "disconnect Virtual-1"};
+    assert(std::equal(tail.begin(), tail.end(), set.log.end() - 4));
   }
-  std::cout << "PASS: Umbriel virtual output connects, waits for publication, arranges with runtime overrides and undoes exactly what it set" << std::endl;
+  std::cout << "PASS: Umbriel virtual output connects, admits the mode on the owned connector, waits for Umbriel to offer it (reconnecting once if needed), arranges with runtime overrides and undoes exactly what it set" << std::endl;
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

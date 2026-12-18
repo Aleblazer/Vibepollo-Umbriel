@@ -63,10 +63,12 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
 ### Session flow
 
 1. `prepare_session` (client or application asked for a virtual display):
-   choose the first disconnected managed `Virtual-N`, admit the client mode
-   through the vkms broker's `requested_mode`, connect it.
-2. Poll `umbriel-outputs` (up to 2 s) until the connector is listed; read its
-   `config_name`.
+   choose the first disconnected managed `Virtual-N`, connect it, then admit
+   the client mode through the vkms broker. The broker admits a mode only on
+   a connector the caller has connected, and changes its live mode list.
+2. Poll `umbriel-outputs` (up to 2 s) until the connector is listed with the
+   requested mode; read its `config_name`. If Umbriel lists it without the
+   new mode, reconnect once (the requested mode survives) and poll again.
 3. `umbriel-output-set` `position` to the right of the other enabled outputs,
    `mode WxH@R` if Umbriel picked another mode, `enabled true` if it is off.
    With `virtual_display_layout = exclusive`, also `enabled false` on every

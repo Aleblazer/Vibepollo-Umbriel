@@ -24,10 +24,16 @@ namespace platf::linux_umbriel {
         output.y = entry.at("position").at("y").get<int>();
         output.logical_width = entry.at("logical_size").at("width").get<int>();
         for (const auto &mode : entry.value("modes", nlohmann::json::array())) {
+          const output_t::mode_t value {
+            mode.at("width").get<std::uint32_t>(),
+            mode.at("height").get<std::uint32_t>(),
+            mode.at("refresh_mhz").get<std::uint32_t>(),
+          };
+          output.modes.push_back(value);
           if (!mode.value("current", false)) continue;
-          output.width = mode.at("width").get<std::uint32_t>();
-          output.height = mode.at("height").get<std::uint32_t>();
-          output.refresh_millihz = mode.at("refresh_mhz").get<std::uint32_t>();
+          output.width = value.width;
+          output.height = value.height;
+          output.refresh_millihz = value.refresh_millihz;
         }
         if (output.name.empty()) return std::nullopt;
         outputs.push_back(std::move(output));

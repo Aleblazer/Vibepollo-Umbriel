@@ -42,6 +42,9 @@ int main() {
   assert(!virtual_output.enabled && virtual_output.x == 6400);
   // The current mode is taken even when it is not the first entry.
   assert(virtual_output.width == 2184 && virtual_output.height == 1968 && virtual_output.refresh_millihz == 120000);
+  // Every advertised mode is kept, so a requested mode can be found in the list.
+  assert(virtual_output.modes.size() == 2 && virtual_output.modes[0].refresh_millihz == 119880);
+  assert(advertises(virtual_output, {1920, 1080, 119880, false}) && !advertises(virtual_output, {1920, 1080, 120000, false}));
 
   assert(parse_outputs("[]") && parse_outputs("[]")->empty());
   assert(!parse_outputs("{\"outputs\": []}"));  // not a list

@@ -92,6 +92,7 @@ namespace platf::linux_umbriel {
       return run_broker({"umbriel-output-unset", config_name, key}).success;
     };
     operations.sleep = [](std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); };
+    operations.note = [](const std::string &text) { BOOST_LOG(info) << "Umbriel virtual output: " << text; };
     return operations;
   }
 

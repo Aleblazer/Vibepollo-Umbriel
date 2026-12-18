@@ -91,8 +91,8 @@ stream_outputs_t &stream_outputs() {
   ops.request_mode=[](const std::string& c,std::uint32_t w,std::uint32_t h,std::uint32_t r){ umbriel_log.push_back("mode "+c+" "+mode_value(w,h,r)); return true; };
   ops.set_connected=[](const std::string& c,bool on){ umbriel_log.push_back((on?"connect ":"disconnect ")+c); if(on) connected.insert(c); else connected.erase(c); return true; };
   ops.list_outputs=[]() -> std::optional<std::vector<output_t>> {
-   std::vector<output_t> list {{"DP-2","LG SDQHD",true,0,0,2560,2560,2880,59982}};
-   for(const auto& c : connected) list.push_back({c,"VBS "+c,true,6400,0,2184,2184,1968,120000});
+   std::vector<output_t> list {{"DP-2","LG SDQHD",true,0,0,2560,2560,2880,59982,{}}};
+   for(const auto& c : connected) list.push_back({c,"VBS "+c,true,6400,0,2184,2184,1968,120000,{{2184,1968,120000},{1920,1080,120000}}});
    return list; };
   ops.set=[](const std::string& n,const std::string& k,const std::string& v){ umbriel_log.push_back("set "+n+" "+k+" "+v); return true; };
   ops.unset=[](const std::string& n,const std::string& k){ umbriel_log.push_back("unset "+n+" "+k); return true; };
@@ -226,7 +226,7 @@ int main() {
  assert(result.error.empty() && result.owns_output && result.output_name=="Virtual-1");
  assert(session.virtual_display && !session.virtual_display_failed && session.virtual_display_device_id=="Virtual-1");
  assert(session.output_name_override=="Virtual-1" && session.virtual_display_ready_since && session.virtual_display_hdr_enabled==false);
- assert((linux_umbriel::umbriel_log==std::vector<std::string> {"mode Virtual-1 1920x1080@120","connect Virtual-1",
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"connect Virtual-1","mode Virtual-1 1920x1080@120",
    "set VBS Virtual-1 position 2560,0","set VBS Virtual-1 mode 1920x1080@120"}));
  assert(linux_umbriel::journal && linux_umbriel::journal->overrides.size()==2);
  // The stream output is a capture target only while it is active and selected.

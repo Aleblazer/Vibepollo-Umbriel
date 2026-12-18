@@ -83,6 +83,7 @@ bool kernel_pool_available() { return fake::pool; }
 bool is_private_output(const std::string& name) { return name=="Virtual-1"; }
 }
 namespace linux_display {
+const char *kms_desktop_label() { return "Hyprland"; }
 struct backend_t { std::string capture_target(const std::string& name) { return name; } };
 backend_t& backend() { static backend_t b; return b; }
 }

@@ -126,6 +126,9 @@ A Moonlight-family client launched Desktop with its virtual screen option at
   connected), and KMS desktops skip the KScreen per-client identity
   reservation, which otherwise refused the launch as a full client limit.
 - kmsgrab warns that the virtual CRTC has no cursor plane.
+- Ending the app scheduled removal after the 3 s app-end delay; it unset
+  every override, both physical outputs came back, and `Virtual-1` was
+  disconnected.
 
 ## Open questions
 

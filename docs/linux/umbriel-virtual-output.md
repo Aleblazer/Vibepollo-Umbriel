@@ -45,7 +45,7 @@ without the kernel module.
 | Sequencing | `umbriel_virtual_output.h` (`activate`, `deactivate`, `stream_outputs_t`) | **done** |
 | Session backend | `kms_desktop_backend_t` (display_backend.cpp): virtual path, capture of the active output, revert and delayed revert, Umbriel only | **done** |
 | Restore after host crash | journal `<appdata>/umbriel_virtual_output.json`, written before each step and undone on the next start | **done** |
-| HDR | `output."<name>".hdr = "on"` on the virtual output, confirmed through `hdr_active`; capture accepts PQ on that output only | done, not yet live-tested |
+| HDR | `output."<name>".hdr = "on"` on the virtual output, confirmed through `hdr_active`; capture accepts PQ on that output only | **done** |
 | Noctalia plugin | optional companion, see below | not started |
 
 ### Why runtime overrides
@@ -151,6 +151,13 @@ A Moonlight-family client launched Desktop with its virtual screen option at
   1968x2184 moved the active `Virtual-1` from 2184x1968: the mode was
   admitted, the output reconnected (about 0.3 s) and capture matched the
   client size. Without the option a resume kept the old size, as designed.
+- An HDR client got `Virtual-1` in HDR: Umbriel reported `hdr_active`, KMS
+  capture read the PQ metadata ("Display is HDR: true") and Vulkan encoded
+  10-bit Rec. 2020 PQ at 1968x2184 @ 120 Hz, on launch and on relaunch. The
+  rendering GPU and the virtual device differ, so Umbriel copies the 10-bit
+  frame across devices; that worked without changes. The Vulkan encoder
+  sometimes logs "Encoder did not produce IDR frame when requested!", in SDR
+  streams too, so it is unrelated to the output.
 
 ## Open questions
 

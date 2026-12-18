@@ -61,6 +61,9 @@ namespace platf::linux_umbriel {
     std::string connector;
     std::string config_name;
     std::vector<override_t> overrides;  ///< In the order they were set.
+    std::uint32_t width {0};  ///< The mode the output streams at; not journaled.
+    std::uint32_t height {0};
+    std::uint32_t refresh_millihz {0};
   };
 
   struct operations_t {
@@ -125,7 +128,81 @@ namespace platf::linux_umbriel {
   }
 
   inline constexpr int publication_polls = 40;
+  inline constexpr int mode_grace_polls = 4;
   inline constexpr std::chrono::milliseconds publication_interval {50};
+
+  namespace detail {
+    inline bool same_mode(const active_t &active, const request_t &request) {
+      return active.width == request.width && active.height == request.height && active.refresh_millihz == request.refresh_millihz;
+    }
+
+    /**
+     * Wait until Umbriel lists @p active's connector offering @p request's mode.
+     * Umbriel 1.1.0 reads a connector's mode list only when the output appears,
+     * so if it is listed without the mode after a short grace, reconnect once;
+     * the requested mode survives the reconnect.
+     */
+    inline bool publish(
+      const operations_t &operations,
+      const active_t &active,
+      const request_t &request,
+      std::optional<std::vector<output_t>> &outputs,
+      const output_t *&published,
+      std::string &error
+    ) {
+      const auto mode = mode_value(request.width, request.height, request.refresh_millihz);
+      const auto listed = [&](int polls) {
+        for (int poll = 0; poll < polls; ++poll) {
+          if (poll) operations.sleep(publication_interval);
+          outputs = operations.list_outputs();
+          published = outputs ? find_output(*outputs, active.connector) : nullptr;
+          if (published && !published->config_name.empty()) return true;
+        }
+        published = nullptr;
+        return false;
+      };
+      const auto settle = [&] {
+        if (!listed(publication_polls)) return false;
+        for (int poll = 0; poll < mode_grace_polls && !advertises(*published, request); ++poll) {
+          operations.sleep(publication_interval);
+          if (!listed(1)) return false;
+        }
+        return true;
+      };
+      if (settle() && !advertises(*published, request)) {
+        if (operations.note) operations.note(active.connector + " was published without " + mode + "; reconnecting it so Umbriel reads the new mode list");
+        if (!operations.set_connected(active.connector, false) || !operations.set_connected(active.connector, true)) {
+          error = "reconnecting " + active.connector + " failed";
+          return false;
+        }
+        (void) settle();
+      }
+      if (!published) {
+        error = "Umbriel did not publish " + active.connector;
+        return false;
+      }
+      if (!advertises(*published, request)) {
+        error = "Umbriel does not offer " + mode + " on " + active.connector;
+        return false;
+      }
+      return true;
+    }
+
+    /** Record, then set; a set whose completion is unknown is still undone. */
+    inline bool apply(const operations_t &operations, active_t &active, const std::string &config_name, const std::string &key, const std::string &value) {
+      const override_t item {config_name, key};
+      if (std::ranges::find(active.overrides, item) == active.overrides.end()) {
+        active.overrides.push_back(item);
+        if (operations.record) operations.record(active);
+      }
+      return operations.set(config_name, key, value);
+    }
+
+    inline bool use_mode(const operations_t &operations, active_t &active, const output_t &published, const request_t &request) {
+      if (published.width == request.width && published.height == request.height && published.refresh_millihz == request.refresh_millihz) return true;
+      return apply(operations, active, active.config_name, "mode", mode_value(request.width, request.height, request.refresh_millihz));
+    }
+  }  // namespace detail
 
   /**
    * Connect the first free connector of @p pool, admit the requested mode on
@@ -133,9 +210,7 @@ namespace platf::linux_umbriel {
    * failure everything already done is undone and @p error says why.
    *
    * The vkms broker admits a mode only on a connector the caller has
-   * connected, and changes the live connector's mode list. If Umbriel lists
-   * the output without the new mode, one reconnect makes it read the list
-   * again; the requested mode survives the reconnect.
+   * connected, and changes the live connector's mode list.
    */
   inline std::optional<active_t> activate(
     const operations_t &operations,
@@ -143,10 +218,6 @@ namespace platf::linux_umbriel {
     const request_t &request,
     std::string &error
   ) {
-    const auto mode = mode_value(request.width, request.height, request.refresh_millihz);
-    const auto note = [&](const std::string &text) {
-      if (operations.note) operations.note(text);
-    };
     active_t active;
     for (const auto &connector : pool) {
       if (operations.connector_free(connector)) {
@@ -164,60 +235,26 @@ namespace platf::linux_umbriel {
       return std::nullopt;
     }
     if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
-      error = "the connector mode " + mode + " was refused";
+      error = "the connector mode " + mode_value(request.width, request.height, request.refresh_millihz) + " was refused";
       (void) deactivate(operations, active);
       return std::nullopt;
     }
 
     std::optional<std::vector<output_t>> outputs;
     const output_t *published = nullptr;
-    const auto wait = [&] {
-      published = nullptr;
-      for (int poll = 0; poll < publication_polls; ++poll) {
-        if (poll) operations.sleep(publication_interval);
-        outputs = operations.list_outputs();
-        published = outputs ? find_output(*outputs, active.connector) : nullptr;
-        if (published && !published->config_name.empty() && advertises(*published, request)) return true;
-      }
-      return false;
-    };
-    if (!wait() && published && !published->config_name.empty()) {
-      note(active.connector + " was published without " + mode + "; reconnecting it so Umbriel reads the new mode list");
-      if (!operations.set_connected(active.connector, false) || !operations.set_connected(active.connector, true)) {
-        error = "reconnecting " + active.connector + " failed";
-        (void) deactivate(operations, active);
-        return std::nullopt;
-      }
-      (void) wait();
-    }
-    if (!published || published->config_name.empty()) {
-      error = "Umbriel did not publish " + active.connector;
-      (void) deactivate(operations, active);
-      return std::nullopt;
-    }
-    if (!advertises(*published, request)) {
-      error = "Umbriel does not offer " + mode + " on " + active.connector;
+    if (!detail::publish(operations, active, request, outputs, published, error)) {
       (void) deactivate(operations, active);
       return std::nullopt;
     }
     active.config_name = published->config_name;
 
-    const auto apply = [&](const std::string &config_name, const std::string &key, const std::string &value) {
-      // Record before setting: a set whose completion is unknown is still unset.
-      active.overrides.push_back({config_name, key});
-      if (operations.record) operations.record(active);
-      return operations.set(config_name, key, value);
-    };
-    bool ok = apply(active.config_name, "position", placement(*outputs, active.connector));
-    if (ok && (published->width != request.width || published->height != request.height ||
-               published->refresh_millihz != request.refresh_millihz)) {
-      ok = apply(active.config_name, "mode", mode);
-    }
-    if (ok && !published->enabled) ok = apply(active.config_name, "enabled", "true");
+    bool ok = detail::apply(operations, active, active.config_name, "position", placement(*outputs, active.connector));
+    ok = ok && detail::use_mode(operations, active, *published, request);
+    if (ok && !published->enabled) ok = detail::apply(operations, active, active.config_name, "enabled", "true");
     if (ok && request.exclusive) {
       for (const auto &output : *outputs) {
         if (output.name == active.connector || !output.enabled) continue;
-        if (!(ok = apply(output.config_name, "enabled", "false"))) break;
+        if (!(ok = detail::apply(operations, active, output.config_name, "enabled", "false"))) break;
       }
     }
     if (!ok) {
@@ -225,7 +262,41 @@ namespace platf::linux_umbriel {
       (void) deactivate(operations, active);
       return std::nullopt;
     }
+    active.width = request.width;
+    active.height = request.height;
+    active.refresh_millihz = request.refresh_millihz;
     return active;
+  }
+
+  enum class remode_e {
+    changed,  ///< The output now streams at the requested mode.
+    kept,  ///< The mode was refused; the output is untouched at its old mode.
+    failed,  ///< The output is in an unknown state and must be released.
+  };
+
+  /**
+   * Move an active output to another mode for a resumed or new client: admit
+   * the mode, make Umbriel read it (reconnecting) and select it. Placement and
+   * the exclusive layout stay as they are; the overrides survive the reconnect.
+   */
+  inline remode_e remode(const operations_t &operations, active_t &active, const request_t &request, std::string &error) {
+    const auto mode = mode_value(request.width, request.height, request.refresh_millihz);
+    if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
+      error = "the connector mode " + mode + " was refused; keeping " + mode_value(active.width, active.height, active.refresh_millihz);
+      return remode_e::kept;
+    }
+    std::optional<std::vector<output_t>> outputs;
+    const output_t *published = nullptr;
+    if (!detail::publish(operations, active, request, outputs, published, error)) return remode_e::failed;
+    if (!detail::use_mode(operations, active, *published, request) ||
+        (!published->enabled && !detail::apply(operations, active, active.config_name, "enabled", "true"))) {
+      error = "configuring " + active.connector + " in Umbriel failed";
+      return remode_e::failed;
+    }
+    active.width = request.width;
+    active.height = request.height;
+    active.refresh_millihz = request.refresh_millihz;
+    return remode_e::changed;
   }
 
   struct journal_t {
@@ -254,10 +325,28 @@ namespace platf::linux_umbriel {
       journal_.clear();
     }
 
-    std::optional<std::string> acquire(const request_t &request, std::string &error) {
+    /**
+     * The stream output for a session, created at @p request's mode. An active
+     * output is shared; it moves to the new mode only when @p allow_mode_change
+     * (no other session streams it and display changes are allowed).
+     */
+    std::optional<std::string> acquire(const request_t &request, bool allow_mode_change, std::string &error) {
       std::lock_guard lock {mutex_};
       ++generation_;
-      if (active_) return active_->connector;
+      if (active_) {
+        if (!allow_mode_change || detail::same_mode(*active_, request)) return active_->connector;
+        switch (remode(operations_, *active_, request, error)) {
+          case remode_e::changed:
+            return active_->connector;
+          case remode_e::kept:
+            if (operations_.note) operations_.note(error);
+            error.clear();
+            return active_->connector;
+          case remode_e::failed:
+            (void) release_locked();
+            return std::nullopt;
+        }
+      }
       active_ = activate(operations_, pool_(), request, error);
       if (!active_) {
         journal_.clear();

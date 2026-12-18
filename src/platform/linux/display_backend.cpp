@@ -47,7 +47,7 @@ namespace platf::linux_display {
         return separator == std::string::npos ? name : name.substr(separator + 1);
       }
 
-      static prepared_display_t prepare_virtual(rtsp_stream::launch_session_t &session) {
+      static prepared_display_t prepare_virtual(rtsp_stream::launch_session_t &session, bool allow_mode_change) {
         const auto width = session.resolution_override ? session.resolution_override->width : session.width;
         const auto height = session.resolution_override ? session.resolution_override->height : session.height;
         const linux_umbriel::request_t request {
@@ -58,7 +58,7 @@ namespace platf::linux_display {
             config::video_t::virtual_display_layout_e::exclusive,
         };
         std::string reason;
-        const auto connector = linux_umbriel::stream_outputs().acquire(request, reason);
+        const auto connector = linux_umbriel::stream_outputs().acquire(request, allow_mode_change, reason);
         session.virtual_display_device_id.clear();
         session.virtual_display_ready_since.reset();
         session.virtual_display_hdr_enabled.reset();
@@ -104,7 +104,7 @@ namespace platf::linux_display {
       }
 
     public:
-      prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool, bool) const override {
+      prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool no_active_sessions, bool allow_display_changes) const override {
         const bool virtual_requested = session.virtual_display ||
           session.client_virtual_display_override.value_or(session.client_requests_virtual_display) ||
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
@@ -112,7 +112,13 @@ namespace platf::linux_display {
           session.virtual_display_failed = true;
           return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
         }
-        if (virtual_requested && umbriel()) return prepare_virtual(session);
+        if (virtual_requested && umbriel()) {
+          // As on KWin: a shared output, another streaming session or disabled
+          // display changes keep the active output's mode.
+          const bool shared = session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) ==
+                              config::video_t::virtual_display_mode_e::shared;
+          return prepare_virtual(session, no_active_sessions && allow_display_changes && !shared);
+        }
         if (virtual_requested) {
           session.virtual_display_failed = true;
           return {false, {}, label() + " KMS supports existing physical SDR outputs only; disable private/Remote Monitor requests"};

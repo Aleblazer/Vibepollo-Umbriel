@@ -233,8 +233,21 @@ int main() {
  config::runtime_output="Virtual-1";
  assert(backend.capture_target("Virtual-1")=="Virtual-1" && backend.capture_target("DP-2")=="__unsupported-kms-desktop-output__");
  assert(backend.capture_target("Reserved-1")=="__unsupported-kms-desktop-output__");
- // A second session shares the output; nothing else is plugged.
+ // A second session while another streams shares the output at its mode.
  linux_umbriel::umbriel_log.clear(); session={}; session.client_requests_virtual_display=true;
+ assert(backend.prepare_session(session,false,true).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ // So does a resume with display changes disabled, or in shared mode.
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,true,false).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ session={}; session.virtual_display=true; session.virtual_display_mode_override=config::video_t::virtual_display_mode_e::shared;
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ // A resume at another size with nothing streaming moves the output to it.
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1");
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"mode Virtual-1 2184x1968@120"}));
+ assert(session.output_name_override=="Virtual-1" && linux_umbriel::connected.size()==1);
+ // Asking again at the same size changes nothing.
+ linux_umbriel::umbriel_log.clear(); session={}; session.virtual_display=true;
  assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
  // A reconnect cancels a scheduled removal; an unchanged schedule removes it.
  backend.schedule_revert(std::chrono::milliseconds {20},"stream-end delay"); backend.cancel_scheduled_revert();

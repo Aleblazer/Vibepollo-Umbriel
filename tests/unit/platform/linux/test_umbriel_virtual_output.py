@@ -111,8 +111,41 @@ int main() {
     assert(active && fake.notes.size() == 1 && fake.notes[0].find("reconnecting") != std::string::npos);
     assert(std::count(fake.log.begin(), fake.log.end(), "connect Virtual-1") == 2);
     assert(std::count(fake.log.begin(), fake.log.end(), "disconnect Virtual-1") == 1);
-    assert(std::count(fake.log.begin(), fake.log.end(), "sleep") == publication_polls - 1);
+    // Only the short grace is spent waiting for a mode Umbriel will not read live.
+    assert(std::count(fake.log.begin(), fake.log.end(), "sleep") == mode_grace_polls);
     assert(fake.log.back() == "set " + vbs + " mode 1704x1072@90");
+    assert(active->width == 1704 && active->height == 1072 && active->refresh_millihz == 90000);
+  }
+  {  // Re-mode an active output: admit, reconnect for Umbriel, select; nothing recorded twice.
+    fake_t fake; fake.live_catalog = false; std::string error;
+    auto active = activate(fake.operations(), pool, {1920, 1080, 60000, true}, error);
+    assert(active);
+    const auto overrides = active->overrides;
+    fake.log.clear(); fake.notes.clear();
+    assert(remode(fake.operations(), *active, {1704, 1072, 90000, true}, error) == remode_e::changed);
+    assert(fake.log.front() == "mode Virtual-1 1704x1072@90" && fake.notes.size() == 1);
+    assert(std::count(fake.log.begin(), fake.log.end(), "disconnect Virtual-1") == 1);
+    assert(fake.log.back() == "set " + vbs + " mode 1704x1072@90");
+    assert(active->overrides == overrides && active->width == 1704 && active->refresh_millihz == 90000);
+    // Undo still restores everything the first activation set.
+    fake.log.clear();
+    assert(deactivate(fake.operations(), *active) && fake.log.size() == overrides.size() + 1);
+  }
+  {  // A refused mode keeps the output untouched; a failed reconnect asks for release.
+    fake_t fake; std::string error;
+    auto active = activate(fake.operations(), pool, {1920, 1080, 60000, false}, error);
+    auto ops = fake.operations();
+    ops.request_mode = [&](const std::string &, std::uint32_t, std::uint32_t, std::uint32_t) { fake.log.push_back("refused"); return false; };
+    fake.log.clear();
+    assert(remode(ops, *active, {1704, 1072, 90000, false}, error) == remode_e::kept);
+    assert((fake.log == std::vector<std::string> {"refused"}) && active->width == 1920);
+    assert(error == "the connector mode 1704x1072@90 was refused; keeping 1920x1080@60");
+
+    fake_t broken; broken.live_catalog = false; broken.refuse_reconnect = true;
+    auto first = activate(broken.operations(), pool, {1920, 1080, 60000, false}, error);
+    assert(first);
+    assert(remode(broken.operations(), *first, {1704, 1072, 90000, false}, error) == remode_e::failed);
+    assert(error == "reconnecting Virtual-1 failed");
   }
   {  // A busy first connector is skipped; exclusive disables every physical output, undone newest first.
     fake_t fake; fake.busy = {"Virtual-1"}; std::string error;
@@ -124,6 +157,21 @@ int main() {
     assert(deactivate(fake.operations(), *active));
     assert(fake.log.front() == "unset LG Electronics LG SDQHD SN0000000001 enabled");
     assert(fake.log[3] == "unset " + vbs + " position" && fake.log.back() == "disconnect Virtual-2");
+  }
+  {  // The manager keeps the output on a refused mode and releases it when a re-mode fails.
+    fake_t fake; fake.live_catalog = false; bool refuse = false; int journal_clears = 0;
+    auto ops = fake.operations();
+    auto request_mode = ops.request_mode;
+    ops.request_mode = [&](const std::string &c, std::uint32_t w, std::uint32_t h, std::uint32_t r) { return !refuse && request_mode(c, w, h, r); };
+    stream_outputs_t outputs {ops, {[] { return std::optional<active_t> {}; }, [&] { ++journal_clears; }}, [] { return pool; }};
+    std::string error;
+    assert(outputs.acquire({1920, 1080, 60000, false}, true, error) == "Virtual-1");
+    refuse = true; fake.notes.clear();
+    assert(outputs.acquire({1704, 1072, 90000, false}, true, error) == "Virtual-1" && error.empty());
+    assert(fake.notes.size() == 1 && fake.notes[0].starts_with("the connector mode 1704x1072@90 was refused"));
+    refuse = false; fake.refuse_reconnect = true;
+    assert(!outputs.acquire({1704, 1072, 90000, false}, true, error) && error == "reconnecting Virtual-1 failed");
+    assert(!outputs.connector() && fake.connected.empty() && journal_clears == 1);
   }
   {  // Failures: nothing is left connected or overridden, and the reason is reported.
     fake_t none; none.busy = {"Virtual-1", "Virtual-2"}; std::string error;

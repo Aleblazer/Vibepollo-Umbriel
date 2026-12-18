@@ -66,18 +66,25 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
    choose the first disconnected managed `Virtual-N`, connect it, then admit
    the client mode through the vkms broker. The broker admits a mode only on
    a connector the caller has connected, and changes its live mode list.
-2. Poll `umbriel-outputs` (up to 2 s) until the connector is listed with the
-   requested mode; read its `config_name`. If Umbriel lists it without the
-   new mode, reconnect once (the requested mode survives) and poll again.
+2. Poll `umbriel-outputs` (up to 2 s) until the connector is listed; read its
+   `config_name`. Umbriel 1.1.0 reads a connector's mode list only when the
+   output appears, so if the requested mode is still missing after a 200 ms
+   grace, reconnect once (the requested mode survives) and poll again.
 3. `umbriel-output-set` `position` to the right of the other enabled outputs,
    `mode WxH@R` if Umbriel picked another mode, `enabled true` if it is off.
    With `virtual_display_layout = exclusive`, also `enabled false` on every
    other enabled output. Each key is journaled before it is set.
 4. Pin the session to `Virtual-N`; `capture_target` accepts it only while it
    is the active stream output and the selected output.
-5. A later session while it is active shares it. Revert (stream end, or the
-   configured revert delay) unsets every recorded key, newest first, then
-   disconnects. A reconnect within the delay cancels the removal.
+5. A later session while it is active shares it. A resume or launch at
+   another size moves it to the new mode (admit, reconnect, select) when no
+   other session is streaming, display changes are allowed
+   (`config_revert_on_disconnect` on resume) and the mode is not `shared`;
+   otherwise it keeps its mode, as on KWin. If the broker refuses the new
+   mode the output stays as it was; any later failure releases it and fails
+   the launch. Revert (stream end, or the configured revert delay) unsets
+   every recorded key, newest first, then disconnects. A reconnect within the
+   delay cancels the removal.
 
 Any failure in steps 1–3 undoes what was already done, and the session fails
 with the reason. Native HDR requests are still refused. The primary/isolated
@@ -135,9 +142,10 @@ A Moonlight-family client launched Desktop with its virtual screen option at
 1. **Scan-out cost.** wlroots scans out primary-GPU buffers on card2 (no mgpu
    blit renderer). Measure frame pacing at 120 Hz while a stream captures it.
 2. **KMS capture of the virtual connector**: resolved, it works (above).
-3. **Mode changes mid-stream**: Umbriel does not re-read a connected
-   connector's mode list when `requested_mode` changes; a reconnect is needed.
-   A client that changes mode mid-stream is not handled yet.
+3. **Mode changes**: Umbriel does not re-read a connected connector's mode
+   list when `requested_mode` changes, so a resume at another size reconnects
+   the output (handled; capture restarts with the new size). A mode change
+   inside one running stream has no protocol path today.
 4. **Broker mutation locking.** `display-apply` takes the display-borrow
    mutation path; the Umbriel `set/unset` operations should too before the host
    relies on them.

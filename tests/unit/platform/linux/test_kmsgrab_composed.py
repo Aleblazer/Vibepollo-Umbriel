@@ -141,6 +141,10 @@ for marker in (
 program += "};\n}\n}\n"
 program += (root / "src/platform/linux/session_backend.h").read_text().replace("#pragma once", "")
 program += r'''
+namespace platf::linux_display {
+// No Umbriel HDR stream output in this fixture.
+bool kms_desktop_hdr_output(const std::string &) { return false; }
+}
 namespace platf::kms {
 struct display_vram_t : display_t {
   card_t card;
@@ -148,6 +152,7 @@ struct display_vram_t : display_t {
   unsigned crtc_id=7;
   std::optional<std::uint64_t> hdr_metadata_blob_id;
   hdr::generation_t hdr_metadata_generation;
+  bool hdr_output_permitted=false;
   explicit display_vram_t(mem_type_e) {}
   int init(const std::string& name, const video::config_t&) {
     assert(name=="DP-1");

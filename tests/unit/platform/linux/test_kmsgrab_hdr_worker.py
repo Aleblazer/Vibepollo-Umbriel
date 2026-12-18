@@ -26,6 +26,10 @@ def function(source, marker, last=False):
 PRELUDE = r'''
 #include "src/platform/linux/kmsgrab_hdr.h"
 #include "src/platform/linux/session_backend.h"
+namespace platf::linux_display {
+// No Umbriel HDR stream output in this fixture.
+bool kms_desktop_hdr_output(const std::string &) { return false; }
+}
 #include "src/capture_recovery.h"
 #include "src/input_geometry_policy.h"
 #include <algorithm>

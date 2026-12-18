@@ -58,6 +58,7 @@ namespace platf {
  };
  struct event_probe_t {
   hdr::generation_t hdr_metadata_generation;
+  bool hdr_output_permitted=false;
   struct card_t {
    struct { int el=7; } fd;
    struct connector_t { int connection=DRM_MODE_CONNECTED;unsigned encoder_id=4; };
@@ -111,8 +112,15 @@ int main(int argc,char**argv) {
  }
  const bool churn=scenario.starts_with("nonpq-churn-");
  if(churn) probe::eotf=std::stoul(scenario.substr(12));
- if(scenario=="nonpq-hdr-transitions") probe::eotf=0;
+ if(scenario.starts_with("umbriel-")) {
+  setenv("VIBEPOLLO_MACHINE_HOST","1",1);setenv("VIBEPOLLO_SESSION_BACKEND","umbriel-kms",1);probe::eotf=0;
+ }
+ const bool hdr_transitions=scenario=="nonpq-hdr-transitions" || scenario=="umbriel-hdr-output";
+ if(hdr_transitions) probe::eotf=0;
  kms::event_probe_t p; bool cursor=false; unsigned delivered=0,restarts=0;
+ // The Umbriel stream output the host switched to HDR follows SDR/PQ changes
+ // like any other capture instead of refusing PQ.
+ if(scenario=="umbriel-hdr-output") p.hdr_output_permitted=true;
  auto pull=[](std::shared_ptr<img_t>& out){out=std::make_shared<img_t>();return true;};
  auto push=[&](std::shared_ptr<img_t>&& out,bool captured){
    assert(captured && out);
@@ -145,9 +153,9 @@ int main(int argc,char**argv) {
  while(delivered<24) {
    p.request_refresh();
    if(churn) { ++probe::cll; ++probe::luminance; }
-   if(scenario=="nonpq-hdr-transitions") {
+   if(hdr_transitions) {
      if(delivered==8) { probe::eotf=2; probe::luminance=1200; }
-     if(delivered==16) probe::eotf=3;
+     if(delivered==16) probe::eotf=scenario=="umbriel-hdr-output" ? 0 : 3;
      if(delivered==20) { probe::eotf=2; probe::luminance=1300; }
      if(probe::eotf!=2) ++probe::cll;
    }
@@ -194,7 +202,7 @@ def main():
             print(compiled.stdout + compiled.stderr)
             return compiled.returncode
         results, failed = [], False
-        for scenario in ['nonpq-churn-0', 'nonpq-churn-1', 'nonpq-churn-3', 'nonpq-hdr-transitions', 'teardown-recovery', 'hyprland-sdr', 'hyprland-second-pq', 'hyprland-second-gamma', 'hyprland-second-hlg', 'hyprland-second-unknown']:
+        for scenario in ['nonpq-churn-0', 'nonpq-churn-1', 'nonpq-churn-3', 'nonpq-hdr-transitions', 'teardown-recovery', 'hyprland-sdr', 'hyprland-second-pq', 'hyprland-second-gamma', 'hyprland-second-hlg', 'hyprland-second-unknown', 'umbriel-hdr-output']:
             result = subprocess.run([str(binary), scenario], capture_output=True, text=True, timeout=10, env=os.environ.copy())
             results.append(result.stdout + result.stderr)
             failed |= result.returncode != 0

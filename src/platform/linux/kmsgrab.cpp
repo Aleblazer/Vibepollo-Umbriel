@@ -996,6 +996,7 @@ namespace platf {
                 BOOST_LOG(info) << "Found connector ID ["sv << connector.connector_id << ']';
 
                 connector_id = connector.connector_id;
+                hdr_output_permitted = linux_display::kms_desktop_session() && linux_display::kms_desktop_hdr_output(connector.name);
 
                 auto connector_props = card.connector_props(*connector_id);
                 hdr_metadata_blob_id = card.prop_value_by_name(connector_props, "HDR_OUTPUT_METADATA"sv);
@@ -1106,7 +1107,9 @@ namespace platf {
       // Unlike is_hdr(), this predicate never treats unknown or unsupported
       // metadata as SDR. The opt-in KMS desktop subset requires the selected
       // connector's current DRM state to explicitly establish SDR. No output
-      // mutation or SDR conversion is implied by an SDR client request.
+      // mutation or SDR conversion is implied by an SDR client request. The
+      // one exception is the stream output the host itself switched to HDR,
+      // which may also show validated HDR10 metadata.
       bool sdr_capture_allowed(bool initialize_metadata = false) {
         if (!linux_display::kms_desktop_session()) return true;
         if (!connector_id) return false;
@@ -1125,12 +1128,12 @@ namespace platf {
           prop_blob_t blob = drmModeGetPropertyBlob(card.fd.el, *blob_id);
           if (!blob || !blob->data || blob->length < sizeof(hdr_output_metadata)) return false;
           state = hdr::parse_blob(blob->data, blob->length);
-          if (!state || state->eotf != 0) return false;
+          if (!state || (state->eotf != 0 && !(hdr_output_permitted && state->is_hdr()))) return false;
         }
         // The factory owns this new display exclusively. Seed the exact
-        // validated SDR observation before publishing it to encoder getters;
-        // the init-time blob ID may now name older readable PQ metadata.
-        return !initialize_metadata || hdr_metadata_generation.initialize_sdr(*state);
+        // validated observation before publishing it to encoder getters;
+        // the init-time blob ID may now name older readable metadata.
+        return !initialize_metadata || hdr_metadata_generation.initialize_sdr(*state, hdr_output_permitted);
       }
 
       bool is_hdr() {
@@ -1362,7 +1365,7 @@ namespace platf {
             return capture_e::reinit;
           }
           if (hdr_metadata_generation.refresh(card.fd.el, hdr_metadata_blob_id,
-                current_hdr_metadata_blob_id, linux_display::kms_desktop_session()) == capture_e::reinit) {
+                current_hdr_metadata_blob_id, linux_display::kms_desktop_session() && !hdr_output_permitted) == capture_e::reinit) {
             BOOST_LOG(info) << "Reinitializing capture after HDR metadata change"sv;
             return capture_e::reinit;
           }
@@ -2122,6 +2125,8 @@ namespace platf {
       std::optional<uint32_t> connector_id;
       std::optional<uint64_t> hdr_metadata_blob_id;
       hdr::generation_t hdr_metadata_generation;
+      /// The KMS desktop's HDR stream output: HDR state is captured, not refused.
+      bool hdr_output_permitted {false};
       bool direct_import_required {false};
       pacing::presentation_mode_t presentation_mode;
       pacing::presentation_rate_limiter_t presentation_rate_limiter;

@@ -10,6 +10,7 @@
 #include "private_display_mode_client.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "session_backend.h"
 
 #include <filesystem>
 #include <fstream>
@@ -135,3 +136,10 @@ namespace platf::linux_umbriel {
     return outputs;
   }
 }  // namespace platf::linux_umbriel
+
+namespace platf::linux_display {
+  bool kms_desktop_hdr_output(const std::string &connector) {
+    const auto *label = kms_desktop_label();
+    return label && std::string_view {label} == "Umbriel" && linux_umbriel::stream_outputs().hdr_connector() == connector;
+  }
+}  // namespace platf::linux_display

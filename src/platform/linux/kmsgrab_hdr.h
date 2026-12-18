@@ -90,12 +90,15 @@ namespace platf::kms::hdr {
   /** One observation shared by HDR selection, metadata and capture comparison. */
   class generation_t {
   public:
-    /** Seed a new strict-SDR capture before its factory publishes it. */
-    [[nodiscard]] bool initialize_sdr(const state_t &state) {
+    /**
+     * Seed a new strict-SDR capture before its factory publishes it. With
+     * @p allow_hdr, validated HDR10 state is accepted as well.
+     */
+    [[nodiscard]] bool initialize_sdr(const state_t &state, bool allow_hdr = false) {
       const std::lock_guard lock {state_mutex};
       // Never replace a state already exposed to encoder getters. Later
       // generations must continue through the owned stage/drain/commit path.
-      if (initialized || (state.present && state.eotf != 0)) {
+      if (initialized || (state.present && state.eotf != 0 && !(allow_hdr && state.is_hdr()))) {
         return false;
       }
       selected_state = std::make_shared<const state_t>(state);

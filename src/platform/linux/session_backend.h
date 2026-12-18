@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace platf::linux_display {
   /**
@@ -24,4 +25,10 @@ namespace platf::linux_display {
   inline bool kms_desktop_session() {
     return kms_desktop_label() != nullptr;
   }
+
+  /**
+   * @brief Whether @p connector is the Umbriel stream output the host switched
+   * to HDR. KMS desktop capture otherwise accepts only verified SDR state.
+   */
+  bool kms_desktop_hdr_output(const std::string &connector);
 }  // namespace platf::linux_display

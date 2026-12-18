@@ -26,6 +26,10 @@ def function(source, marker, last=False):
 PRELUDE = r'''
 #include "src/platform/linux/kmsgrab_hdr.h"
 #include "src/platform/linux/session_backend.h"
+namespace platf::linux_display {
+// No Umbriel HDR stream output in this fixture.
+bool kms_desktop_hdr_output(const std::string &) { return false; }
+}
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -127,7 +131,7 @@ namespace platf {
   };
   struct display_vram_t:display_t {
    card_t card;std::optional<unsigned>connector_id=1;unsigned crtc_id=7;
-   std::optional<uint64_t>hdr_metadata_blob_id;hdr::generation_t hdr_metadata_generation;
+   std::optional<uint64_t>hdr_metadata_blob_id;hdr::generation_t hdr_metadata_generation;bool hdr_output_permitted=false;
    explicit display_vram_t(mem_type_e){}
    int init(const std::string &name,const video::config_t&){
     assert(name=="DP-1");if(probe::direct_fails)return -1;

@@ -46,6 +46,7 @@ inline hdr_output_metadata metadata = {};
 inline bool unreadable=false, null_data=false, direct_fails=false, no_connector=false;
 inline unsigned length=sizeof(metadata);
 inline bool disconnected=false, no_encoder=false, wrong_crtc=false, null_property=false;
+inline std::string hdr_output;  // the connector the host switched to HDR
 inline int reads=0;
 }
 namespace kms {
@@ -82,15 +83,25 @@ inline std::mutex display_mutex;
 '''
 program += (root / 'src/platform/linux/session_backend.h').read_text().replace('#pragma once', '')
 program += r'''
+namespace platf::linux_display {
+// As production: only Umbriel switches a stream output to HDR.
+bool kms_desktop_hdr_output(const std::string &connector) {
+  const auto *label = kms_desktop_label();
+  return label && std::string_view {label} == "Umbriel" && !fake::hdr_output.empty() && connector == fake::hdr_output;
+}
+}
 namespace platf::kms {
 struct display_vram_t : display_t {
   card_t card;
   hdr::generation_t hdr_metadata_generation;
   std::optional<unsigned> connector_id;
   unsigned crtc_id=7;
+  bool hdr_output_permitted=false;
   explicit display_vram_t(mem_type_e) {}
   int init(const std::string& name, const video::config_t&) {
     connector_id=fake::no_connector ? std::nullopt : std::optional<unsigned>{name=="DP-1" ? 1u : 2u};
+    // As kmsgrab's connector selection decides it.
+    hdr_output_permitted=linux_display::kms_desktop_session() && linux_display::kms_desktop_hdr_output(name);
     return fake::direct_fails ? -1 : 0;
   }
 '''
@@ -157,10 +168,36 @@ int main() {
     fake::null_property=bad==10;
     assert(!kms_display(mem_type_e::system,"DP-2",config));
   }
+  fake::unreadable=fake::null_data=fake::no_connector=fake::disconnected=fake::no_encoder=fake::wrong_crtc=fake::null_property=false;
+  fake::length=sizeof(hdr_output_metadata);
+  fake::metadata.metadata_type=0; fake::metadata.hdmi_metadata_type1.metadata_type=0;
+  fake::properties[2]=10;
+  // The stream output the host switched to HDR also accepts PQ, and only PQ.
+  fake::hdr_output="DP-2";
+  setenv("VIBEPOLLO_SESSION_BACKEND","umbriel-kms",1);
+  for (unsigned eotf : {0u,1u,2u,3u,255u}) {
+    fake::metadata.hdmi_metadata_type1.eotf=eotf;
+    kms::display_vram_t output(mem_type_e::system);
+    output.init("DP-2",config);
+    assert(output.sdr_capture_allowed()==(eotf==0 || eotf==2));
+    assert(static_cast<bool>(kms_display(mem_type_e::system,"DP-2",config))==(eotf==0 || eotf==2));
+  }
+  // Unreadable state still fails, other Umbriel outputs stay SDR-only, and
+  // under Hyprland nothing is a host HDR output.
+  fake::metadata.hdmi_metadata_type1.eotf=2;
+  fake::unreadable=true;
+  assert(!kms_display(mem_type_e::system,"DP-2",config));
+  fake::unreadable=false;
+  assert(kms_display(mem_type_e::system,"DP-2",config));
+  fake::hdr_output="DP-1";
+  assert(!kms_display(mem_type_e::system,"DP-2",config));
+  fake::hdr_output="DP-2";
+  setenv("VIBEPOLLO_SESSION_BACKEND","hyprland-kms",1);
+  assert(!kms_display(mem_type_e::system,"DP-2",config));
   // The root opt-in is required: KWin preserves its existing capture policy.
   setenv("VIBEPOLLO_SESSION_BACKEND","kwin",1);
   assert(kms_display(mem_type_e::system,"DP-2",config));
-  std::cout << "PASS: production KMS factory rejects selected HDR/unknown SDR state, direct/RAM fallback, every HDR EOTF and same-ID metadata changes; KWin unchanged\n";
+  std::cout << "PASS: production KMS factory rejects selected HDR/unknown SDR state, direct/RAM fallback, every HDR EOTF and same-ID metadata changes, accepts PQ only on the Umbriel HDR stream output; KWin unchanged\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix='hyprland-sdr-') as work:

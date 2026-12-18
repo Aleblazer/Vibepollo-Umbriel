@@ -392,3 +392,19 @@ TEST_F(KmsHdr, InitialStrictSdrSeedCannotReplaceAnExposedGeneration) {
   EXPECT_FALSE(exposed.initialize_sdr(hdr::state_t {}));
   EXPECT_EQ(exposed.selected(7, 10), original);
 }
+
+TEST_F(KmsHdr, HostHdrOutputSeedAcceptsOnlyPq) {
+  for (auto eotf : {0u, 1u, 2u, 3u, 255u}) {
+    hdr::generation_t fresh;
+    hdr::state_t observed {};
+    observed.present = true;
+    observed.eotf = eotf;
+    observed.max_display_luminance = 1000;
+    EXPECT_EQ(fresh.initialize_sdr(observed, true), eotf == 0 || eotf == 2);
+    if (eotf == 2) {
+      EXPECT_TRUE(fresh.selected(7, 10)->is_hdr());
+      EXPECT_EQ(fresh.selected(7, 10)->max_display_luminance, 1000);
+    }
+  }
+  EXPECT_EQ(reads, 0u);
+}

@@ -48,6 +48,12 @@ if(DEFINED GITHUB_CLONE_URL AND (SUNSHINE_REPO_OWNER STREQUAL "Aleblazer" OR SUN
     endif()
 endif()
 
+# A configured PKGBUILD fetches its source from this URL; without CLONE_URL it
+# would be empty, so default to the repository that update checks use.
+if(NOT DEFINED GITHUB_CLONE_URL OR GITHUB_CLONE_URL STREQUAL "")
+    set(GITHUB_CLONE_URL "https://github.com/${SUNSHINE_REPO_OWNER}/${SUNSHINE_REPO_NAME}.git")
+endif()
+
 # BUILD_VERSION is authoritative from the environment or -DBUILD_VERSION.
 # BRANCH is optional context and does not determine version selection.
 if(DEFINED BUILD_VERSION AND NOT "${BUILD_VERSION}" STREQUAL "")

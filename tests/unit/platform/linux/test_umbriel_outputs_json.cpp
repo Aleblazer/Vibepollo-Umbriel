@@ -4,7 +4,7 @@
 #include <cassert>
 #include <cstdio>
 
-using platf::linux_umbriel::parse_outputs;
+using namespace platf::linux_umbriel;
 
 // Recorded from Umbriel 1.1.0 with a hot-plugged Virtual-1; serials replaced.
 static const char *const recorded = R"json([
@@ -49,6 +49,14 @@ int main() {
   assert(!parse_outputs(R"([{"name": "DP-2"}])"));  // no position
   assert(!parse_outputs(R"([{"name": "", "position": {"x": 0, "y": 0}, "logical_size": {"width": 1}}])"));
   assert(!parse_outputs(R"([{"name": "DP-2", "position": {"x": "0", "y": 0}, "logical_size": {"width": 1}}])"));
-  std::puts("PASS: umbriel outputs --json parses names, EDID config names, placement and the current mode; malformed lists are refused");
+  // The restore journal round-trips, quotes included, and refuses partial records.
+  const active_t active {"Virtual-1", "VBS \"Vibeshine\" 0x00000001", {{"VBS \"Vibeshine\" 0x00000001", "position"}, {"Example Display Panel EX123", "enabled"}}};
+  const auto restored = parse_journal(journal_text(active));
+  assert(restored && restored->connector == active.connector && restored->config_name == active.config_name);
+  assert(restored->overrides == active.overrides);
+  assert(!parse_journal(R"({"connector": "", "config_name": "", "overrides": []})"));
+  assert(!parse_journal(R"({"connector": "Virtual-1", "config_name": "VBS"})"));
+  assert(!parse_journal(""));
+  std::puts("PASS: umbriel outputs --json parses names, EDID config names, placement and the current mode; malformed lists are refused; the restore journal round-trips");
   return 0;
 }

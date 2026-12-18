@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -62,6 +63,8 @@ namespace platf::linux_umbriel {
     std::function<bool(const std::string &config_name, const std::string &key, const std::string &value)> set;
     std::function<bool(const std::string &config_name, const std::string &key)> unset;
     std::function<void(std::chrono::milliseconds)> sleep;
+    /// Persist what must be undone, before each step that adds to it. Optional.
+    std::function<void(const active_t &)> record;
   };
 
   /** Umbriel's mode syntax, WIDTHxHEIGHT@RATE with at most three decimals. */
@@ -134,6 +137,7 @@ namespace platf::linux_umbriel {
       error = "the connector mode " + mode_value(request.width, request.height, request.refresh_millihz) + " was refused";
       return std::nullopt;
     }
+    if (operations.record) operations.record(active);
     if (!operations.set_connected(active.connector, true)) {
       error = "connecting " + active.connector + " failed";
       return std::nullopt;
@@ -156,6 +160,7 @@ namespace platf::linux_umbriel {
     const auto apply = [&](const std::string &config_name, const std::string &key, const std::string &value) {
       // Record before setting: a set whose completion is unknown is still unset.
       active.overrides.push_back({config_name, key});
+      if (operations.record) operations.record(active);
       return operations.set(config_name, key, value);
     };
     bool ok = apply(active.config_name, "position", placement(*outputs, active.connector));
@@ -177,6 +182,95 @@ namespace platf::linux_umbriel {
     }
     return active;
   }
+  struct journal_t {
+    std::function<std::optional<active_t>()> load;
+    std::function<void()> clear;
+  };
+
+  /**
+   * The one stream output a host owns. Sessions that arrive while it is active
+   * share it; release() and recover() undo it. Thread safe.
+   */
+  class stream_outputs_t {
+  public:
+    stream_outputs_t(operations_t operations, journal_t journal, std::function<std::vector<std::string>()> pool):
+        operations_ {std::move(operations)},
+        journal_ {std::move(journal)},
+        pool_ {std::move(pool)} {}
+
+    /** Undo what a host that stopped without releasing left behind. */
+    void recover() {
+      std::lock_guard lock {mutex_};
+      if (active_) return;
+      if (const auto stale = journal_.load()) {
+        (void) deactivate(operations_, *stale);
+      }
+      journal_.clear();
+    }
+
+    std::optional<std::string> acquire(const request_t &request, std::string &error) {
+      std::lock_guard lock {mutex_};
+      ++generation_;
+      if (active_) return active_->connector;
+      active_ = activate(operations_, pool_(), request, error);
+      if (!active_) {
+        journal_.clear();
+        return std::nullopt;
+      }
+      return active_->connector;
+    }
+
+    std::optional<std::string> connector() const {
+      std::lock_guard lock {mutex_};
+      return active_ ? std::optional {active_->connector} : std::nullopt;
+    }
+
+    std::uint64_t generation() const {
+      std::lock_guard lock {mutex_};
+      return generation_;
+    }
+
+    /** Make every pending release_if() a no-op. */
+    void cancel_pending() {
+      std::lock_guard lock {mutex_};
+      ++generation_;
+    }
+
+    /** Release unless a session acquired or released since @p generation. */
+    bool release_if(std::uint64_t generation) {
+      std::lock_guard lock {mutex_};
+      if (generation != generation_) return true;
+      return release_locked();
+    }
+
+    bool release() {
+      std::lock_guard lock {mutex_};
+      return release_locked();
+    }
+
+  private:
+    bool release_locked() {
+      ++generation_;
+      if (!active_) return true;
+      const bool ok = deactivate(operations_, *active_);
+      active_.reset();
+      // A failed step is not retried: the overrides end with the compositor and
+      // the connector is reclaimed by the next recover().
+      if (ok) journal_.clear();
+      return ok;
+    }
+
+    mutable std::mutex mutex_;
+    operations_t operations_;
+    journal_t journal_;
+    std::function<std::vector<std::string>()> pool_;
+    std::optional<active_t> active_;
+    std::uint64_t generation_ {0};
+  };
+
   /** The broker, connector pool and mode admission used by a real host. */
   operations_t system_operations();
+
+  /** This host's stream output, journaled under the host's state directory. */
+  stream_outputs_t &stream_outputs();
 }  // namespace platf::linux_umbriel

@@ -3281,6 +3281,11 @@ namespace platf::linux_private_display {
     return configured_outputs();
   }
 
+  std::vector<std::string> kms_desktop_connector_pool() {
+    if (!linux_display::kms_desktop_session() || std::string_view {linux_display::kms_desktop_label()} != "Umbriel") return {};
+    return config::video.dd.virtual_display_outputs.empty() ? discover_managed_outputs() : config::video.dd.virtual_display_outputs;
+  }
+
   bool set_kms_desktop_connector(const std::string &output_name, const bool connected) {
     if (!linux_display::kms_desktop_session() || std::string_view {linux_display::kms_desktop_label()} != "Umbriel") return false;
     if (!is_managed_output(output_name)) return false;

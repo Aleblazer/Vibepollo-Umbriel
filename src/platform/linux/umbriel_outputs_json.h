@@ -37,4 +37,27 @@ namespace platf::linux_umbriel {
       return std::nullopt;
     }
   }
+
+  /** The restore journal: what a host must undo if it stops without releasing. */
+  inline std::string journal_text(const active_t &active) {
+    auto overrides = nlohmann::json::array();
+    for (const auto &item : active.overrides) overrides.push_back({{"config_name", item.config_name}, {"key", item.key}});
+    return nlohmann::json {{"connector", active.connector}, {"config_name", active.config_name}, {"overrides", overrides}}.dump();
+  }
+
+  inline std::optional<active_t> parse_journal(const std::string &text) {
+    try {
+      const auto document = nlohmann::json::parse(text);
+      active_t active;
+      active.connector = document.at("connector").get<std::string>();
+      active.config_name = document.at("config_name").get<std::string>();
+      for (const auto &item : document.at("overrides")) {
+        active.overrides.push_back({item.at("config_name").get<std::string>(), item.at("key").get<std::string>()});
+      }
+      if (active.connector.empty()) return std::nullopt;
+      return active;
+    } catch (const nlohmann::json::exception &) {
+      return std::nullopt;
+    }
+  }
 }  // namespace platf::linux_umbriel

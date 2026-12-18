@@ -86,6 +86,8 @@ namespace platf::linux_private_display {
    * KWin path; refused for every other backend and for unmanaged names.
    */
   bool set_kms_desktop_connector(const std::string &output_name, bool connected);
+  /** Managed connectors a KMS desktop may hot-plug; empty unless the backend is Umbriel. */
+  std::vector<std::string> kms_desktop_connector_pool();
   std::optional<std::string> output_for_client(const std::string &client_uuid);
 
   /** Queue topology restoration through the session helper; true means accepted. */

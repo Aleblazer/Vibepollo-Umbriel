@@ -9,9 +9,11 @@
 #include "private_display.h"
 #include "private_display_mode_client.h"
 #include "src/logging.h"
+#include "src/platform/common.h"
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <thread>
 
 namespace platf::linux_umbriel {
@@ -91,5 +93,44 @@ namespace platf::linux_umbriel {
     };
     operations.sleep = [](std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); };
     return operations;
+  }
+
+  stream_outputs_t &stream_outputs() {
+    static stream_outputs_t outputs = [] {
+      const auto path = platf::appdata() / "umbriel_virtual_output.json";
+      auto operations = system_operations();
+      operations.record = [path](const active_t &active) {
+        auto temporary = path;
+        temporary += ".tmp";
+        {
+          std::ofstream file {temporary, std::ios::trunc};
+          file << journal_text(active);
+          if (!file.flush()) {
+            BOOST_LOG(warning) << "Umbriel virtual output: cannot write " << temporary.string();
+            return;
+          }
+        }
+        std::error_code error;
+        std::filesystem::rename(temporary, path, error);
+        if (error) BOOST_LOG(warning) << "Umbriel virtual output: cannot write " << path.string() << ": " << error.message();
+      };
+      journal_t journal {
+        .load = [path]() -> std::optional<active_t> {
+          std::ifstream file {path};
+          if (!file) return std::nullopt;
+          const std::string text {std::istreambuf_iterator<char> {file}, {}};
+          auto active = parse_journal(text);
+          if (!active) BOOST_LOG(warning) << "Umbriel virtual output: ignoring unreadable " << path.string();
+          else BOOST_LOG(info) << "Umbriel virtual output: undoing " << active->connector << " left by a previous host";
+          return active;
+        },
+        .clear = [path]() {
+          std::error_code error;
+          std::filesystem::remove(path, error);
+        },
+      };
+      return stream_outputs_t {std::move(operations), std::move(journal), linux_private_display::kms_desktop_connector_pool};
+    }();
+    return outputs;
   }
 }  // namespace platf::linux_umbriel

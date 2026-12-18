@@ -397,7 +397,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_mode_client.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_mode_client.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_restore_policy.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display.cpp")
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/umbriel_outputs_json.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/umbriel_virtual_output.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/umbriel_virtual_output.cpp")
 endif()
 
 list(APPEND PLATFORM_LIBRARIES

@@ -177,4 +177,6 @@ namespace platf::linux_umbriel {
     }
     return active;
   }
+  /** The broker, connector pool and mode admission used by a real host. */
+  operations_t system_operations();
 }  // namespace platf::linux_umbriel

@@ -1590,6 +1590,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     target_compile_options(test_linux_hyprland_broker PRIVATE -UNDEBUG)
     target_link_libraries(test_linux_hyprland_broker PRIVATE "${LIBCAP_LIBRARIES}")
     add_test(NAME test_component_linux_hyprland_broker COMMAND test_linux_hyprland_broker)
+    add_executable(test_linux_umbriel_outputs_json
+        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_umbriel_outputs_json.cpp")
+    target_include_directories(test_linux_umbriel_outputs_json PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
+    target_link_libraries(test_linux_umbriel_outputs_json PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_options(test_linux_umbriel_outputs_json PRIVATE -UNDEBUG)
+    add_test(NAME test_component_linux_umbriel_outputs_json COMMAND test_linux_umbriel_outputs_json)
+    set_tests_properties(test_component_linux_umbriel_outputs_json PROPERTIES LABELS "component")
     set_tests_properties(test_component_linux_hyprland_broker PROPERTIES LABELS "component")
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_backend

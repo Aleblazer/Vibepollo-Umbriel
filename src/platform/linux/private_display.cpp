@@ -139,7 +139,8 @@ namespace platf::linux_private_display {
     bool broker_set_connected(const std::string &output_name, const bool connected) {
       auto target_mutation = display_target::leases().begin_mutation();
       if (!target_mutation) return false;
-      if (linux_display::kms_desktop_session()) return false;
+      // KMS desktops other than Umbriel never drive a managed connector.
+      if (linux_display::kms_desktop_session() && std::string_view {linux_display::kms_desktop_label()} != "Umbriel") return false;
       // The control client waits longer than the broker's mutation/stop bound.
       // Reserve that entire interval rather than shortening its safe drain.
       if (!helper_budget_available(connector_reply_timeout)) return false;
@@ -3278,6 +3279,14 @@ namespace platf::linux_private_display {
 
   std::vector<std::string> private_output_names() {
     return configured_outputs();
+  }
+
+  bool set_kms_desktop_connector(const std::string &output_name, const bool connected) {
+    if (!linux_display::kms_desktop_session() || std::string_view {linux_display::kms_desktop_label()} != "Umbriel") return false;
+    if (!is_managed_output(output_name)) return false;
+    std::shared_lock mutation_admission {topology_mutation_gate};
+    if (process_shutdown_preserve_requested()) return false;
+    return broker_set_connected(output_name, connected);
   }
 
   std::size_t client_output_capacity() {

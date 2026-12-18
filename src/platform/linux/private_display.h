@@ -80,6 +80,12 @@ namespace platf::linux_private_display {
   bool is_private_output(const std::string &output_name);
   /** Identify an output backed by the managed kernel driver. */
   bool is_kernel_output(const std::string &output_name);
+  /**
+   * Hot-plug a managed connector for a KMS desktop that drives its own outputs
+   * (Umbriel). Uses the same broker, leases and display-power admission as the
+   * KWin path; refused for every other backend and for unmanaged names.
+   */
+  bool set_kms_desktop_connector(const std::string &output_name, bool connected);
   std::optional<std::string> output_for_client(const std::string &client_uuid);
 
   /** Queue topology restoration through the session helper; true means accepted. */

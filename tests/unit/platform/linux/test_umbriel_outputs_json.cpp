@@ -21,7 +21,7 @@ static const char *const recorded = R"json([
  {"active_workspace": "ws-12", "adaptive_sync": null, "config_name": "VBS Vibeshine HDR 0x00000001",
   "description": "VBS Vibeshine HDR 0x00000001 (Virtual-1)",
   "direct_scanout": {"active": false, "commit_seq": 13, "commits": 13, "reason": "composited", "scanout_commits": 0, "window": null},
-  "enabled": false, "focused": false, "hdr_active": false, "logical_size": {"height": 1968, "width": 2184},
+  "enabled": false, "focused": false, "hdr_active": true, "logical_size": {"height": 1968, "width": 2184},
   "make": "VBS", "model": "Vibeshine HDR",
   "modes": [{"current": false, "height": 1080, "preferred": false, "refresh_mhz": 119880, "width": 1920},
             {"current": true, "height": 1968, "preferred": true, "refresh_mhz": 120000, "width": 2184}],
@@ -40,6 +40,7 @@ int main() {
   const auto &virtual_output = (*outputs)[1];
   assert(virtual_output.name == "Virtual-1" && virtual_output.config_name == "VBS Vibeshine HDR 0x00000001");
   assert(!virtual_output.enabled && virtual_output.x == 6400);
+  assert(!physical.hdr_active && virtual_output.hdr_active);
   // The current mode is taken even when it is not the first entry.
   assert(virtual_output.width == 2184 && virtual_output.height == 1968 && virtual_output.refresh_millihz == 120000);
   // Every advertised mode is kept, so a requested mode can be found in the list.

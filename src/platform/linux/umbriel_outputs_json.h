@@ -20,6 +20,7 @@ namespace platf::linux_umbriel {
         output.name = entry.at("name").get<std::string>();
         output.config_name = entry.value("config_name", std::string {});
         output.enabled = entry.value("enabled", false);
+        output.hdr_active = entry.value("hdr_active", false);
         output.x = entry.at("position").at("x").get<int>();
         output.y = entry.at("position").at("y").get<int>();
         output.logical_width = entry.at("logical_size").at("width").get<int>();

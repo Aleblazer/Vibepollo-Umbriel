@@ -33,6 +33,7 @@ struct fake_t {
   bool live_catalog = true, ignore_mode = false, refuse_connect = false, never_publish = false, refuse_reconnect = false;
   int connects = 0;
   std::string fail_set_key;
+  bool hdr_on = false, refuse_hdr = false;  // Umbriel's HDR state; refused when its test commit fails
 
   void publish() {
     published_modes = catalog;
@@ -58,17 +59,19 @@ struct fake_t {
     ops.list_outputs = [this]() -> std::optional<std::vector<output_t>> {
       auto outputs = physical;
       if (!connected.empty() && !never_publish && polls++ >= publish_after) {
-        output_t output {connected, "VBS Vibeshine HDR 0x00000001", true, 6400, 0, 2184, 2184, 1968, 120000, published_modes};
+        output_t output {connected, "VBS Vibeshine HDR 0x00000001", true, 6400, 0, 2184, 2184, 1968, 120000, published_modes, hdr_on};
         outputs.push_back(output);
       }
       return outputs;
     };
     ops.set = [this](const std::string &n, const std::string &k, const std::string &v) {
       log.push_back("set " + n + " " + k + " " + v);
+      if (k == "hdr") hdr_on = v == "on" && !refuse_hdr;
       return k != fail_set_key;
     };
     ops.unset = [this](const std::string &n, const std::string &k) {
       log.push_back("unset " + n + " " + k);
+      if (k == "hdr") hdr_on = false;
       return true;
     };
     ops.sleep = [this](std::chrono::milliseconds) { log.push_back("sleep"); };
@@ -173,6 +176,70 @@ int main() {
     assert(!outputs.acquire({1704, 1072, 90000, false}, true, error) && error == "reconnecting Virtual-1 failed");
     assert(!outputs.connector() && fake.connected.empty() && journal_clears == 1);
   }
+  {  // HDR is the last override, confirmed through hdr_active and undone first.
+    fake_t fake; std::string error;
+    auto active = activate(fake.operations(), pool, {1920, 1080, 60000, false, true}, error);
+    assert(active && active->hdr && fake.hdr_on);
+    assert(fake.log.back() == "set " + vbs + " hdr on" && active->overrides.back() == (override_t {vbs, "hdr"}));
+    // HDR alone changes without admitting a mode or reconnecting.
+    fake.log.clear();
+    assert(remode(fake.operations(), *active, {1920, 1080, 60000, false, false}, error) == remode_e::changed);
+    assert((fake.log == std::vector<std::string> {"set " + vbs + " hdr off"}) && !active->hdr && !fake.hdr_on);
+    const auto overrides = active->overrides;
+    // A new resolution reconnects, then switches HDR back on; nothing is recorded twice.
+    fake.log.clear();
+    assert(remode(fake.operations(), *active, {2184, 1968, 120000, false, true}, error) == remode_e::changed);
+    assert(fake.log.front() == "mode Virtual-1 2184x1968@120" && fake.log.back() == "set " + vbs + " hdr on");
+    assert(active->hdr && active->width == 2184 && active->overrides == overrides);
+    fake.log.clear();
+    assert(deactivate(fake.operations(), *active) && fake.log.front() == "unset " + vbs + " hdr");
+
+    // An output already in HDR is switched off for an SDR stream.
+    fake_t on; on.hdr_on = true;
+    active = activate(on.operations(), pool, {1920, 1080, 60000, false, false}, error);
+    assert(active && !active->hdr && !on.hdr_on && on.log.back() == "set " + vbs + " hdr off");
+    // An SDR output for an SDR stream gets no HDR override at all.
+    fake_t off;
+    active = activate(off.operations(), pool, {1920, 1080, 60000, false, false}, error);
+    assert(active && std::ranges::none_of(active->overrides, [](const auto &item) { return item.key == "hdr"; }));
+
+    // Umbriel refusing HDR fails the activation and undoes it, HDR included.
+    fake_t refused; refused.refuse_hdr = true;
+    assert(!activate(refused.operations(), pool, {1920, 1080, 60000, false, true}, error));
+    assert(error == "Umbriel did not switch HDR on on Virtual-1");
+    assert(std::count(refused.log.begin(), refused.log.end(), "unset " + vbs + " hdr") == 1 && refused.log.back() == "disconnect Virtual-1");
+    // On an active output the same refusal asks for release.
+    fake_t later; active = activate(later.operations(), pool, {1920, 1080, 60000, false, false}, error);
+    later.refuse_hdr = true;
+    assert(remode(later.operations(), *active, {1920, 1080, 60000, false, true}, error) == remode_e::failed && !active->hdr);
+  }
+  {  // The manager shares an output only at the same HDR state, and names the HDR connector.
+    fake_t fake; std::string error;
+    stream_outputs_t outputs {fake.operations(), {[] { return std::optional<active_t> {}; }, [] {}}, [] { return pool; }};
+    assert(outputs.acquire({1920, 1080, 60000, false, true}, true, error) == "Virtual-1" && outputs.hdr_connector() == "Virtual-1");
+    assert(outputs.acquire({1704, 1072, 90000, false, true}, false, error) == "Virtual-1");  // other size, same HDR: shared
+    assert(!outputs.acquire({1920, 1080, 60000, false, false}, false, error));
+    assert(error == "Virtual-1 is streaming in HDR and cannot change for this session" && outputs.connector() == "Virtual-1");
+    assert(outputs.acquire({1920, 1080, 60000, false, false}, true, error) == "Virtual-1" && !outputs.hdr_connector());
+    assert(outputs.release() && !outputs.hdr_connector());
+
+    // A refused size keeps the output's resolution but still follows HDR.
+    fake_t sized; bool refuse = false;
+    auto ops = sized.operations();
+    auto request_mode = ops.request_mode;
+    ops.request_mode = [&](const std::string &c, std::uint32_t w, std::uint32_t h, std::uint32_t r) { return !refuse && request_mode(c, w, h, r); };
+    stream_outputs_t kept {ops, {[] { return std::optional<active_t> {}; }, [] {}}, [] { return pool; }};
+    assert(kept.acquire({1920, 1080, 60000, false, false}, true, error) == "Virtual-1");
+    refuse = true; sized.log.clear();
+    assert(kept.acquire({1704, 1072, 90000, false, true}, true, error) == "Virtual-1" && error.empty());
+    assert(kept.hdr_connector() == "Virtual-1" && sized.log.back() == "set " + vbs + " hdr on");
+    assert(std::count(sized.log.begin(), sized.log.end(), "disconnect Virtual-1") == 0);
+    // If Umbriel then refuses HDR, the output is released rather than streamed in SDR.
+    sized.refuse_hdr = true;
+    assert(kept.acquire({1704, 1072, 90000, false, false}, true, error) == "Virtual-1" && !kept.hdr_connector());
+    assert(kept.acquire({1704, 1072, 90000, false, true}, true, error) == std::nullopt && !kept.connector());
+    assert(error == "Umbriel did not switch HDR on on Virtual-1");
+  }
   {  // Failures: nothing is left connected or overridden, and the reason is reported.
     fake_t none; none.busy = {"Virtual-1", "Virtual-2"}; std::string error;
     assert(!activate(none.operations(), pool, {1920, 1080, 60000, false}, error) && error == "no free virtual connector");
@@ -208,7 +275,7 @@ int main() {
       "unset " + vbs + " mode", "unset " + vbs + " position", "disconnect Virtual-1"};
     assert(std::equal(tail.begin(), tail.end(), set.log.end() - 4));
   }
-  std::cout << "PASS: Umbriel virtual output connects, admits the mode on the owned connector, waits for Umbriel to offer it (reconnecting once if needed), arranges with runtime overrides and undoes exactly what it set" << std::endl;
+  std::cout << "PASS: Umbriel virtual output connects, admits the mode on the owned connector, waits for Umbriel to offer it (reconnecting once if needed), arranges with runtime overrides, switches and confirms HDR, and undoes exactly what it set" << std::endl;
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

@@ -7,6 +7,8 @@
  * root host captures through KMS. The output is then arranged with Umbriel's
  * runtime config overrides, which last until the compositor exits and never
  * touch the user's config file; deactivation unsets exactly what was set.
+ * HDR is one more override: the connector's EDID offers HDR10, so Umbriel
+ * drives the output in BT.2020 PQ when asked and reports it as hdr_active.
  *
  * Everything here works through operations_t so the sequencing can be tested
  * without a compositor, a broker or the kernel module.
@@ -41,6 +43,7 @@ namespace platf::linux_umbriel {
     };
 
     std::vector<mode_t> modes;  ///< Every mode the connector advertises.
+    bool hdr_active {false};  ///< Umbriel drives the output in HDR (PQ).
   };
 
   struct request_t {
@@ -48,6 +51,7 @@ namespace platf::linux_umbriel {
     std::uint32_t height {0};
     std::uint32_t refresh_millihz {0};
     bool exclusive {false};  ///< Disable every other output while streaming.
+    bool hdr {false};  ///< Drive the output in HDR.
   };
 
   struct override_t {
@@ -64,6 +68,7 @@ namespace platf::linux_umbriel {
     std::uint32_t width {0};  ///< The mode the output streams at; not journaled.
     std::uint32_t height {0};
     std::uint32_t refresh_millihz {0};
+    bool hdr {false};  ///< Umbriel confirmed the output in HDR; not journaled.
   };
 
   struct operations_t {
@@ -132,8 +137,12 @@ namespace platf::linux_umbriel {
   inline constexpr std::chrono::milliseconds publication_interval {50};
 
   namespace detail {
-    inline bool same_mode(const active_t &active, const request_t &request) {
+    inline bool same_resolution(const active_t &active, const request_t &request) {
       return active.width == request.width && active.height == request.height && active.refresh_millihz == request.refresh_millihz;
+    }
+
+    inline bool same_mode(const active_t &active, const request_t &request) {
+      return same_resolution(active, request) && active.hdr == request.hdr;
     }
 
     /**
@@ -202,6 +211,33 @@ namespace platf::linux_umbriel {
       if (published.width == request.width && published.height == request.height && published.refresh_millihz == request.refresh_millihz) return true;
       return apply(operations, active, active.config_name, "mode", mode_value(request.width, request.height, request.refresh_millihz));
     }
+
+    /**
+     * Switch HDR to @p request's and wait until Umbriel reports it. Umbriel
+     * enables HDR only after a successful test commit, so the request alone
+     * proves nothing; the override stays recorded either way.
+     */
+    inline bool use_hdr(const operations_t &operations, active_t &active, const output_t &published, const request_t &request, std::string &error) {
+      if (published.hdr_active != request.hdr) {
+        if (!apply(operations, active, active.config_name, "hdr", request.hdr ? "on" : "off")) {
+          error = "switching HDR " + std::string {request.hdr ? "on" : "off"} + " on " + active.connector + " failed";
+          return false;
+        }
+        bool confirmed = false;
+        for (int poll = 0; poll < publication_polls && !confirmed; ++poll) {
+          if (poll) operations.sleep(publication_interval);
+          const auto outputs = operations.list_outputs();
+          const auto *output = outputs ? find_output(*outputs, active.connector) : nullptr;
+          confirmed = output && output->hdr_active == request.hdr;
+        }
+        if (!confirmed) {
+          error = "Umbriel did not switch HDR " + std::string {request.hdr ? "on" : "off"} + " on " + active.connector;
+          return false;
+        }
+      }
+      active.hdr = request.hdr;
+      return true;
+    }
   }  // namespace detail
 
   /**
@@ -262,6 +298,10 @@ namespace platf::linux_umbriel {
       (void) deactivate(operations, active);
       return std::nullopt;
     }
+    if (!detail::use_hdr(operations, active, *published, request, error)) {
+      (void) deactivate(operations, active);
+      return std::nullopt;
+    }
     active.width = request.width;
     active.height = request.height;
     active.refresh_millihz = request.refresh_millihz;
@@ -276,10 +316,20 @@ namespace platf::linux_umbriel {
 
   /**
    * Move an active output to another mode for a resumed or new client: admit
-   * the mode, make Umbriel read it (reconnecting) and select it. Placement and
-   * the exclusive layout stay as they are; the overrides survive the reconnect.
+   * the mode, make Umbriel read it (reconnecting) and select it, then switch
+   * HDR. A change of HDR alone needs no reconnect. Placement and the exclusive
+   * layout stay as they are; the overrides survive the reconnect.
    */
   inline remode_e remode(const operations_t &operations, active_t &active, const request_t &request, std::string &error) {
+    if (detail::same_resolution(active, request)) {
+      std::optional<std::vector<output_t>> outputs = operations.list_outputs();
+      const auto *published = outputs ? find_output(*outputs, active.connector) : nullptr;
+      if (!published) {
+        error = "Umbriel did not list " + active.connector;
+        return remode_e::failed;
+      }
+      return detail::use_hdr(operations, active, *published, request, error) ? remode_e::changed : remode_e::failed;
+    }
     const auto mode = mode_value(request.width, request.height, request.refresh_millihz);
     if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
       error = "the connector mode " + mode + " was refused; keeping " + mode_value(active.width, active.height, active.refresh_millihz);
@@ -293,6 +343,7 @@ namespace platf::linux_umbriel {
       error = "configuring " + active.connector + " in Umbriel failed";
       return remode_e::failed;
     }
+    if (!detail::use_hdr(operations, active, *published, request, error)) return remode_e::failed;
     active.width = request.width;
     active.height = request.height;
     active.refresh_millihz = request.refresh_millihz;
@@ -328,20 +379,36 @@ namespace platf::linux_umbriel {
     /**
      * The stream output for a session, created at @p request's mode. An active
      * output is shared; it moves to the new mode only when @p allow_mode_change
-     * (no other session streams it and display changes are allowed).
+     * (no other session streams it and display changes are allowed). Sharing
+     * never mixes HDR and SDR: a session whose HDR differs is refused.
      */
     std::optional<std::string> acquire(const request_t &request, bool allow_mode_change, std::string &error) {
       std::lock_guard lock {mutex_};
       ++generation_;
       if (active_) {
-        if (!allow_mode_change || detail::same_mode(*active_, request)) return active_->connector;
+        if (detail::same_mode(*active_, request)) return active_->connector;
+        if (!allow_mode_change) {
+          if (active_->hdr == request.hdr) return active_->connector;
+          error = active_->connector + " is streaming in " + (active_->hdr ? "HDR" : "SDR") + " and cannot change for this session";
+          return std::nullopt;
+        }
         switch (remode(operations_, *active_, request, error)) {
           case remode_e::changed:
             return active_->connector;
           case remode_e::kept:
             if (operations_.note) operations_.note(error);
             error.clear();
-            return active_->connector;
+            if (active_->hdr == request.hdr) return active_->connector;
+            {
+              // Keep the resolution but still follow the session's HDR.
+              auto current = request;
+              current.width = active_->width;
+              current.height = active_->height;
+              current.refresh_millihz = active_->refresh_millihz;
+              if (remode(operations_, *active_, current, error) == remode_e::changed) return active_->connector;
+            }
+            (void) release_locked();
+            return std::nullopt;
           case remode_e::failed:
             (void) release_locked();
             return std::nullopt;
@@ -358,6 +425,12 @@ namespace platf::linux_umbriel {
     std::optional<std::string> connector() const {
       std::lock_guard lock {mutex_};
       return active_ ? std::optional {active_->connector} : std::nullopt;
+    }
+
+    /** The active output's connector while Umbriel drives it in HDR. */
+    std::optional<std::string> hdr_connector() const {
+      std::lock_guard lock {mutex_};
+      return active_ && active_->hdr ? std::optional {active_->connector} : std::nullopt;
     }
 
     std::uint64_t generation() const {

@@ -1560,6 +1560,33 @@ manual rule takes precedence over isolated positioning for that client.
 and preserves topology and positions; use an automatic preparation option to
 apply a saved direction. Shared displays use the application layout.
 
+### umbriel_resize_on_resume
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Umbriel desktops only (see <a href="linux/umbriel-virtual-output.md">Umbriel virtual stream outputs</a>).
+            When a client resumes at a different resolution or refresh rate and nothing else is streaming the
+            virtual output, move the output to the client's mode. Without it a resume keeps the current mode
+            unless <code>dd_config_revert_on_disconnect</code> is enabled, the same rule as other backends.
+            The output reconnects for about a second; a fullscreen game may resize. Shared mode never resizes.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            umbriel_resize_on_resume = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### virtual_display_max_clients
 
 Maximum paired-client identities that may own virtual displays at once, from

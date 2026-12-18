@@ -113,11 +113,14 @@ namespace platf::linux_display {
           return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
         }
         if (virtual_requested && umbriel()) {
-          // As on KWin: a shared output, another streaming session or disabled
-          // display changes keep the active output's mode.
+          // As on KWin, a shared output, another streaming session or disabled
+          // display changes keep the active output's mode. A resume passes
+          // display changes only with dd_config_revert_on_disconnect, so
+          // umbriel_resize_on_resume lets the output follow a resumed client.
           const bool shared = session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) ==
                               config::video_t::virtual_display_mode_e::shared;
-          return prepare_virtual(session, no_active_sessions && allow_display_changes && !shared);
+          const bool changes = allow_display_changes || config::video.umbriel_resize_on_resume;
+          return prepare_virtual(session, no_active_sessions && changes && !shared);
         }
         if (virtual_requested) {
           session.virtual_display_failed = true;

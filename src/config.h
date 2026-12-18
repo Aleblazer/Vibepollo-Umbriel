@@ -163,6 +163,7 @@ namespace config {
 
     virtual_display_mode_e virtual_display_mode;
     virtual_display_layout_e virtual_display_layout;
+    bool umbriel_resize_on_resume;  ///< Umbriel only: move the stream output to a resumed client's size.
 
     int virtual_display_max_clients;  ///< Shared normal-game/Remote Monitor client identity limit (1..8).
 

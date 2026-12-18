@@ -43,6 +43,7 @@ struct video_t {
  enum class virtual_display_layout_e { exclusive, extended };
  virtual_display_mode_e virtual_display_mode=virtual_display_mode_e::disabled;
  virtual_display_layout_e virtual_display_layout=virtual_display_layout_e::extended;
+ bool umbriel_resize_on_resume=false;
  std::string output_name;
  bool rtx_hdr=false, runtime_rtx_hdr_override=false;
  struct { std::vector<std::string> virtual_display_outputs={"Reserved-1"}; } dd;
@@ -239,6 +240,19 @@ int main() {
  // So does a resume with display changes disabled, or in shared mode.
  session={}; session.virtual_display=true;
  assert(backend.prepare_session(session,true,false).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ // umbriel_resize_on_resume lets that resume move the output; another
+ // streaming session or shared mode still keep it.
+ config::video.umbriel_resize_on_resume=true;
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,false,false).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ session={}; session.virtual_display=true;
+ assert(backend.prepare_session(session,true,false).output_name=="Virtual-1");
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"mode Virtual-1 2184x1968@120"}));
+ config::video.umbriel_resize_on_resume=false;
+ linux_umbriel::umbriel_log.clear();
+ session={}; session.virtual_display=true; session.resolution_override={{1920,1080}};
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1");
+ linux_umbriel::umbriel_log.clear();
  session={}; session.virtual_display=true; session.virtual_display_mode_override=config::video_t::virtual_display_mode_e::shared;
  assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
  // A resume at another size with nothing streaming moves the output to it.

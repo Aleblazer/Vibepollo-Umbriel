@@ -79,8 +79,8 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
 5. A later session while it is active shares it. A resume or launch at
    another size moves it to the new mode (admit, reconnect, select) when no
    other session is streaming, display changes are allowed
-   (`config_revert_on_disconnect` on resume) and the mode is not `shared`;
-   otherwise it keeps its mode, as on KWin. If the broker refuses the new
+   (`dd_config_revert_on_disconnect` on resume, or `umbriel_resize_on_resume`)
+   and the mode is not `shared`; otherwise it keeps its mode, as on KWin. If the broker refuses the new
    mode the output stays as it was; any later failure releases it and fails
    the launch. Revert (stream end, or the configured revert delay) unsets
    every recorded key, newest first, then disconnects. A reconnect within the

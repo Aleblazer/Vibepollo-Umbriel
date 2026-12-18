@@ -1,197 +1,298 @@
-# Vibepollo
+# Vibepollo-Umbriel
 
-> **This is Vibepollo-Umbriel**, a fork of [Nonary/Vibepollo](https://github.com/Nonary/Vibepollo)
-> maintained with a focus on the [Umbriel](https://docs.noctalia.dev/umbriel/) Wayland compositor on Linux.
-> It adds Umbriel as a desktop backend for the Linux session controller: KMS capture of Umbriel outputs,
-> virtual stream outputs sized to the client (optionally the only enabled output while streaming),
-> resizing on resume (`umbriel_resize_on_resume`) and HDR. See [docs/linux/umbriel.md](docs/linux/umbriel.md)
-> and [docs/linux/umbriel-virtual-output.md](docs/linux/umbriel-virtual-output.md).
-> Everything else follows upstream Vibepollo; report Umbriel issues here and other issues upstream.
+Vibepollo-Umbriel streams an [Umbriel](https://github.com/noctalia-dev/umbriel) Wayland desktop on
+Linux to Moonlight-compatible clients. It is a fork of
+[Vibepollo](https://github.com/Nonary/Vibepollo) that adds Umbriel as a desktop backend: KMS capture
+of Umbriel outputs, virtual stream outputs sized to each client, resizing when a client resumes at
+another size, and HDR.
 
-## What is Vibepollo?
+Everything outside the Umbriel backend is upstream Vibepollo and is merged from it regularly. The
+package is still called `vibepollo` and replaces an installed Vibepollo.
 
-Vibepollo is an AI‑enhanced version of Apollo, a popular remote streaming application. It intends to integrate all scripts from myself (Nonary) and more.
+> **Status: experimental.** Developed and tested on CachyOS with an AMD Radeon RX 9070 XT,
+> Umbriel 1.1.0 and Plasma Login Manager, with KDE Plasma installed alongside
+> (`desktop_backend=auto`). Other GPUs and distributions, and machines without Plasma, have not
+> been tested.
 
+## What this fork adds
 
+### Umbriel desktop backend
 
-## Key Features
+- The session controller recognises Umbriel sessions started from the login screen, either always
+  (`desktop_backend=umbriel-kms`) or per login (`desktop_backend=auto`, which keeps Plasma
+  sessions on the KWin path). It starts the host only once `umbriel.service` is running and its
+  Wayland socket answers.
+- Audio, keyboard, mouse and controller input, native Wayland applications, and Steam and Lutris
+  launches on Umbriel's Xwayland.
+- KMS capture of an enabled physical output that you name with `output_name` (SDR only).
 
-* **Display Setting Automation**
-  Vibepollo adds multiple safeguards to prevent dummy plugs or virtual displays from getting “stuck” when you return to your PC. It resolves common Windows 11 **24H2** display issues and restores your layout after hard crashes, shutdowns, or reboots. (The only scenario it can’t restore is during a user logout.) The workflow is simplified to a dropdown—just pick the display you want to stream.
+### Virtual stream outputs
 
-* **Windows Graphics Capture in Service Mode**
-  Running Windows Graphics Capture (WGC) as a service improves performance and stability. It captures the full frame rate of frame‑generated titles, avoids crashes when VRAM is exceeded, and follows Microsoft’s recommended capture method going forward. Vibepollo auto‑switches capture methods on demand, so the login screen and UAC prompts are still captured even when using WGC.
+When a client asks for a virtual display, the host adds a dedicated Umbriel output for the stream
+instead of capturing a monitor:
 
-* **Native Virtualized Display**
-  Vibepollo uses its bundled virtual display driver by default and keeps SudoVDA installed as a rollback option. It can capture output from any GPU, including those in hybrid laptops, ensuring the virtual screen connects to the correct GPU when needed. It also provides simple virtual display options, allowing users to choose between a physical or virtual display. On headless setups, it enables automatically to prevent 503 errors and false encoder detections, such as incorrect HEVC support reports. Up to eight clients can each have their own virtual screen (`virtual_display_max_clients`, default four), and the dashboard detects and recovers orphaned virtual screens, including when physical monitors wake or return.
+- It connects a free `Virtual-N` connector of the bundled `vibeshine_drm` driver, gives it the
+  client's exact resolution and refresh rate, waits for Umbriel to add it, and places it to the
+  right of your other outputs.
+- With `virtual_display_layout = exclusive` (the default), your other outputs are switched off
+  for the stream.
+- All changes use Umbriel's runtime overrides (`umbriel config set`). Your `config.toml` is never
+  edited, and the overrides disappear if Umbriel exits.
+- When the stream ends, or after the configured revert delay, the host undoes every override and
+  removes the output. Reconnecting within the delay keeps it.
+- If the host stops mid-stream, a journal lets the next start undo what it left behind.
 
-* **Remote Monitor and Remote Input**
-  Launch **Remote Monitor** from Moonlight on another device to turn it into an additional, independently streamed display beside your main session. **Remote Input** attaches a client for control without video. Remote Monitor entries can have their own settings, and on Windows you can save how client displays are arranged relative to each other under **Devices → Arrange client displays**.
+### Resize on resume
 
-* **VRR Capture**
-  With Nonary's [VRR Moonlight Client fork](https://github.com/Nonary/moonlight-qt), Windows automatically switches the virtual display to a fixed 1000 Hz mode so newly presented game frames are captured promptly without raising the stream frame rate. Linux virtual displays use presentation-driven capture for the same effect.
+With `umbriel_resize_on_resume = enabled`, the output follows a client that resumes at a different
+size. This suits foldable phones and tablets that rotate. The output reconnects for about a
+second. Without the option, a resume keeps the current size, as on other Vibepollo backends.
 
-* **PyroWave Codec**
-  PyroWave is a GPU wavelet codec with very low encode and decode latency on Windows and Linux. Frames are independent, so a lost frame never forces a new keyframe, and it supports SDR/HDR, 8/10-bit, and 4:2:0/4:4:4 where the GPU allows. It needs a fast **wired LAN** and the [VRR Moonlight Client fork](https://github.com/Nonary/moonlight-qt); Vibepollo can calibrate the link with paced UDP probes and adapts FEC to the available bandwidth. See the [PyroWave guide](docs/pyrowave-protocol.md).
+### HDR
 
-* **Virtual Gamepad Driver (Windows)**
-  Vibepollo ships its own free virtual gamepad driver—no ViGEmBus and no license key. It emulates Xbox Series, Xbox One, DualSense, DualShock 4, and Switch Pro controllers with rumble, impulse triggers, touchpad, motion, battery, lightbar, and DualSense adaptive triggers where the client and game support them. Optional wired USB DualSense emulation delivers native waveform haptics to compatible games, with an adjustable `dualsense_haptics_gain`. See [DualSense haptics setup](docs/windows-dualsense-haptics.md).
+An HDR client gets the virtual output in HDR. The connector offers HDR10; the host turns HDR on
+for that output only and waits until Umbriel reports it active. Capture then reads the PQ metadata
+and the stream is encoded as 10-bit Rec. 2020 PQ. HDR capture of physical outputs stays refused,
+because Umbriel can switch their HDR state on its own.
 
-* **Focused Configuration Interface**
-  Vibepollo includes a responsive, dependency-light browser interface built around the tasks people perform most often: selecting a streaming display, tuning frame pacing, managing games and devices, checking sessions, and recovering the host. The Everyday page groups display, smoothness, PyroWave, Remote Monitor, and game-library setup, while less common controls remain organized by domain.
+### Fork housekeeping
 
-* **Game Library Sync (Playnite, Steam, Lutris)**
-  Deep integration with Playnite (a “launcher of launchers”) automatically syncs your recently played games with configurable expiration rules, per‑category sync, and exclusions, through a compiled Playnite plugin. Steam and Lutris libraries sync the same way, with artwork and recent-game policies. You can also add games manually from a Web UI dropdown; Vibepollo handles artwork, launching, focusing the game window, and clean termination—emulators included. The goal is a seamless, GeForce Experience–style library experience—only better.
+Update checks, release notes and issue links point at this repository, so the app does not offer
+upstream builds that lack Umbriel support.
 
-* **RTSS & NVIDIA Control Panel Integration**
-  Vibepollo can manage RTSS to apply the correct frame limit and disable V‑Sync before streaming, significantly improving frame pacing and smoothness. The applied frame cap matches the client device’s requested FPS.
+### Not supported
 
-* **Frame‑Generated Capture Fixes**
-  DLSS/FSR game-provided frame generation requires Vibepollo's virtual screen for reliable capture. The virtual display guarantees composed flip, allowing generated frames to be captured through WGC, and Vibepollo targets 4x virtual refresh for pacing.
+- HDR capture of physical outputs.
+- Changing the mode, layout or power state of physical outputs.
+- Touchscreen mapping and application focus.
 
-* **Lossless Scaling & NVIDIA Smooth Motion**
-  Vibepollo can automatically apply optimal Lossless Scaling settings to generate frames for any application. On RTX 40‑series and newer GPUs, you can optionally enable **NVIDIA Smooth Motion** for better performance and image quality (while Lossless Scaling remains more customizable).
+These requests fail with an explanation. Design notes and live test results are in
+[docs/linux/umbriel.md](docs/linux/umbriel.md) and
+[docs/linux/umbriel-virtual-output.md](docs/linux/umbriel-virtual-output.md).
 
-* **API Token Management**
-  Access tokens can be tightly scoped—down to specific methods—so external scripts don’t need full administrative rights. This improves security while keeping automation flexible.
+## Requirements
 
-* **Session‑Based Authentication**
-  The sign‑in flow supports password managers and includes a “remember me” option to minimize prompts. The experience is security‑hardened without sacrificing convenience.
+| Requirement | Detail |
+| --- | --- |
+| Distribution | Arch Linux or CachyOS, x86_64. |
+| Compositor | Umbriel 1.1 or newer (`pacman -S umbriel`), started from the login screen. |
+| Login manager | SDDM or Plasma Login Manager. The controller only attaches to sessions they start. |
+| Kernel | Linux 6.16 or newer, with headers for the kernel you boot. The virtual-display driver is built with DKMS. |
+| GPU | A hardware H.264 encoder; HEVC and AV1 are used when available. AMD needs `libva-mesa-driver`, Intel `intel-media-driver`, and NVIDIA `nvidia-utils` plus `cuda` at build time for NVENC. HDR needs 10-bit HEVC or AV1 encoding. |
+| Client | Any Moonlight client. Virtual outputs need a client that can request a virtual display (Apollo-compatible clients such as Artemis), or a per-application setting. HDR needs a client with HDR enabled. |
+| Disk | About 4 GB for the checkout with submodules, plus the build. |
+| Secure Boot | Supported. The package signs its kernel module; approve the one-time MOK enrollment at the next reboot. |
 
-* **Update Notifications**
-  Built‑in notifications let you know when new features or bug fixes are available, making it easy to stay current. Prerelease notifications are on by default; you can switch to stable-only.
+## Install
 
-For PyroWave, VRR pacing, and DualSense waveform haptics, use Nonary's [VRR Moonlight Client fork](https://github.com/Nonary/moonlight-qt). Standard Moonlight clients still work for regular H.264, HEVC, and AV1 streaming.
+There are no prebuilt packages for this fork. You build the Arch package from this repository,
+then install it with pacman.
 
-Due to the sheer pace and volume of changes I was producing, it became impractical to manage them within the original Sunshine repository. The review process simply couldn’t keep up with the rate of development, and large feature sets were piling up without a clear path to integration. To ensure the work remained organized, maintainable, and actively progressing, I established Vibepollo as a standalone fork.
+### 1. Install Umbriel and a login manager
 
-At this point, Vibepollo differs substantially from upstream Sunshine. At that scale, asking upstream maintainers to accept large backports in one sweep is generally not sustainable, which is why Vibepollo continues as a standalone fork.
+Install and set up Umbriel by following [its documentation](https://docs.noctalia.dev/umbriel/).
+Make sure you can log in to the **Umbriel** session from SDDM or Plasma Login Manager before you
+continue.
 
----
-
-## Linux (beta)
-
-Vibepollo now runs natively on Linux as a set of machine-wide system services with its own
-virtual-display kernel driver. The beta targets **Arch Linux and CachyOS**, and it is developed and
-tested on **CachyOS with KDE Plasma 6 on Wayland**. You need Linux 6.16 or newer with matching
-kernel headers, a Plasma Wayland session started by SDDM or Plasma Login Manager, and a GPU with a
-hardware H.264 encoder. Testing has focused on NVIDIA and modern AMD GPUs; older cards may not work
-properly. NVIDIA hosts can stream and pair from the login screen; AMD and Intel hosts start
-streaming after desktop login.
-
-Managed private virtual displays support HDR, GPU-resident capture, and Remote Monitor sessions
-without dummy plugs. Linux also supports PyroWave (except on the NvFBC capture path), Steam and
-Lutris library sync, Steam Big Picture, Proton-aware frame limiting and HDR compatibility, NVIDIA
-Smooth Motion, DualShock 4 emulation, and wireless DualSense haptics and adaptive triggers when the
-client also runs Linux. See [Linux PyroWave](docs/linux/pyrowave.md),
-[PlayStation controllers](docs/linux/playstation-controllers.md), and
-[Steam Big Picture](docs/linux/steam-big-picture.md).
+### 2. Install the build tools and kernel headers
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/Nonary/Vibepollo/master/scripts/linux_install.sh
-sudo bash linux_install.sh
+sudo pacman -S --needed base-devel git cmake ninja nodejs npm dkms
 ```
 
-The script checks the requirements, installs the kernel headers and the package, opens the firewall,
-and prints whether a reboot is needed. Reboot after the first installation, and approve Secure Boot
-key enrollment if prompted. Updates come through a signed pacman repository with a DKMS display
-driver. Manual steps, verification, and troubleshooting are in the
-[Linux install guide](docs/linux/install.md). AppImage, Flatpak, Debian, Fedora, and Docker builds
-are not part of this beta.
+```bash
+sudo pacman -S --needed "$(pacman -Qqo /usr/lib/modules/$(uname -r)/vmlinuz)-headers"
+```
 
-SteamOS development uses a separate [user bundle](packaging/linux/steamos/README.md)
-which leaves the read-only operating system untouched. Its experimental Gaming
-Mode path supports stock Gamescope SDR capture and an optional
-[patched Gamescope HDR10 path](packaging/linux/steamos/gamescope/README.md).
-Gaming Mode automatically uses the existing Gamescope output even when virtual
-display is selected. Desktop display/layout preferences are preserved for the
-next Desktop Mode session; Gaming Mode does not create independent monitors.
-See the [SteamOS audit](packaging/linux/steamos/AUDIT.md)
-for validation and remaining work.
+On NVIDIA, also install `cuda` now; the build detects it and enables NVENC:
 
-## Does Vibepollo aim to replace Sunshine or Apollo?
+```bash
+sudo pacman -S --needed cuda
+```
 
-Yes. Vibepollo replaces Sunshine or Apollo as your streaming host. On Linux,
-use one host installation at a time: replace an existing Sunshine, Vibeshine,
-or Vibepollo installation when installing Vibepollo, and preserve your
-configuration and pairing data during the transition.
+### 3. Build the package
 
+```bash
+git clone --recurse-submodules https://github.com/Aleblazer/Vibepollo-Umbriel.git
+```
 
-## Will Vibepollo’s features merge back into Sunshine or Apollo?
+```bash
+cd Vibepollo-Umbriel
+```
 
-**Short answer: Unlikely to be backported upstream as large, sweeping merges.**
+```bash
+cmake -S . -B build/pkgbuild -DSUNSHINE_CONFIGURE_ONLY=ON -DSUNSHINE_CONFIGURE_PKGBUILD=ON
+```
 
-Vibepollo is largely AI‑generated. While it works well, it carries a kind of surface‑level technical debt that many upstream projects want resolved before taking big changes (styling consistency, thin/missing docs, and some over‑engineering). I see that debt as relatively unimportant today because modern AI tools can answer “why does this function exist?”, “what does this parameter do?”, or “how do these classes interact?” and will soon auto‑fix these issues—re‑style trees, write docstrings, and prune unused layers—without human effort.
+```bash
+mkdir -p build/pkg && cp build/pkgbuild/PKGBUILD build/pkgbuild/vibepollo.install build/pkg/
+```
 
-So this “mess” is mostly cosmetic. It doesn’t break the code, create security risks, or block future maintenance. The only debt that truly matters is architectural: API design, threading models, modularity, and performance. Those are hard to fix even with AI tools, which is why I focus on them up front and guide the AI accordingly.
+```bash
+cd build/pkg && makepkg -s --nocheck
+```
 
-Because I define the architecture, I know how everything works. Whether the code looks polished or not doesn’t matter to me.
+The configure step writes a PKGBUILD pinned to the commit you cloned. `makepkg` then fetches that
+commit from GitHub, installs the missing build dependencies (including the KWin headers the
+package needs to build), and compiles the web interface and the host. Expect it to take a while.
+`--nocheck` skips the test suite. Drop it to run the full suite, which takes much longer; its
+Playnite test also needs a working .NET SDK that can reach NuGet.
 
-Bringing Vibepollo fully in line with upstream style and documentation would take a lot of engineering time for limited practical gain. For now, full backports into Sunshine or Apollo are unlikely. Over time, targeted refactors or added documentation may make **selective upstreaming** possible.
+### 4. Install the package
 
----
+```bash
+sudo pacman -U ./vibepollo-*.pkg.tar.zst
+```
 
-## Origin of the Name "Vibepollo"
+This builds the `vibeshine_drm` driver for your running kernel and sets up the system services. If
+the machine has exactly one desktop account, it becomes the streaming user automatically. If it
+has several, choose one and enable the controller:
 
-The name arose as a playful suggestion from another developer who joked about the potential unmanageability of extensive AI‑generated code. Given that approximately **99% of Vibepollo’s code is AI‑generated**, the name seemed fitting.
+```bash
+sudo vibepollo configure YOUR_USER
+```
 
----
+```bash
+sudo systemctl enable --now vibepollo-session-controller.service
+```
 
-## Why Use AI‑generated Code? Concerns About Technical Debt?
+### 5. Select the Umbriel backend
 
-AI significantly accelerates development by offloading much of the routine implementation work. Instead of spending hours writing boilerplate, wiring dependencies, or handling repetitive edge cases, I can focus on high‑level architecture, long‑term design decisions, and system direction. This shift doesn’t just speed things up—it fundamentally changes the role of the engineer, pushing us toward oversight, orchestration, and design rather than rote code production.
+Add one `desktop_backend` line to `/etc/vibepollo/machine.conf`. Use `auto` if you also log in to
+Plasma sometimes, or `umbriel-kms` to always treat your session as Umbriel. The file must keep a
+single `desktop_backend` line, so this command adds it only when none exists:
 
-What stands out most is how reliably AI code now works on the first try. When I started Vibepollo, it worked about 90% of the time; today's models are far more effective than that. That reliability, combined with instant generation, makes it dramatically more efficient to accept its form of debt than to painstakingly write everything from scratch. In other words, I’m trading minor, manageable debt for massive development velocity—and that trade is almost always worth it.
+```bash
+sudo grep -q '^desktop_backend=' /etc/vibepollo/machine.conf || echo 'desktop_backend=auto' | sudo tee -a /etc/vibepollo/machine.conf
+```
 
-I’m not overly concerned about technical debt in this workflow, because the debt that truly matters stems from bad architecture and poor design choices, not from the code itself. As long as I guide the AI with clear structure and intent, the generated code ends up being maintainable. Problems like inconsistent naming, redundant code, or unused helpers are minor forms of debt—easily identified, cleaned up, or ignored. By contrast, deep architectural flaws, poor layering, or mismatched abstractions create lasting problems.
+If a line is already there, change it with `sudoedit /etc/vibepollo/machine.conf`. The controller
+reads the file again on its own; nothing needs restarting.
 
-In fact, compared to many traditional enterprise codebases I’ve maintained, AI‑assisted code often comes out cleaner and easier to manage. Legacy systems are usually burdened with years of ad‑hoc patches, inconsistent styles, and various bad practices due to knowledge level of contributor. AI‑generated code doesn’t necessarily carry fewer design flaws than human code, but it does avoid accumulating those scars—especially when paired with an intentional architectural vision, and it is less likely to do seriously bad practices that you typically find in enterprise codebases.
+### 6. Reboot and log in to Umbriel
 
-Broadly speaking, AI‑assisted development represents the future of software engineering. Just as compilers and IDEs once transformed programming, AI is now transforming how we design, implement, and maintain systems. Instead of fearing it, I view it as a force multiplier that complements professional judgment. Vibepollo is an example of what happens when you embrace that shift: rapid iteration, a massive expansion of features, and code that remains maintainable because the architecture is intentionally guided.
+Reboot after the first installation, so the login screen, the driver and the session integration
+are loaded fresh. With Secure Boot, the firmware shows MOK Manager on that reboot: choose
+**Enroll MOK** and enter the password you set during installation. Then pick the **Umbriel**
+session at the login screen.
 
-That shift is no longer hypothetical. Major companies are now rebuilding core products with AI: Epic Games [rebuilt the Epic Games Store launcher from scratch with AI](https://www.pcgamer.com/software/platforms/epic-says-its-new-vibe-coded-epic-games-store-launcher-is-faster-than-steam/), and Shopify [moved its mobile apps off React Native to native Swift and Kotlin](https://shopify.engineering/back-to-native) because coding agents made building each platform separately affordable. Game preservation and emulation, some of the hardest reverse‑engineering work around, are progressing at an exponential pace: the [Super Smash Bros. Melee decompilation](https://www.androidauthority.com/super-smash-bros-melee-decompiled-3708716/) reached 100% after AI closed out the final stretch of a six‑year effort, the N64 game [Snowboard Kids was fully decompiled in 84 days](https://zeli.app/story/49466006) with AI agents (its sequel took 596 days without them), the fan‑made [Lost Odyssey static recompilation](https://www.xda-developers.com/i-waited-nearly-20-years-for-lost-odyssey-to-come-to-pc-and-it-finally-happened/) brought the Xbox 360 exclusive to PC with AI‑assisted development, and the open‑source PS5 translation layer [AnyPS5](https://hothardware.com/news/anyps5-hits-100-gpu-shader-coverage-for-playing-ps5-games-on-pc) reached full GPU shader instruction coverage with the help of AI‑generated code. It's clear that AI will be used in every software project from here on.
+### 7. Open the firewall
 
----
+If a firewall is active, allow Vibepollo's ports:
 
-## The Original “AI-Only” Goal (And Why It Changed)
+```bash
+sudo firewall-cmd --permanent --add-service=vibepollo && sudo firewall-cmd --reload
+```
 
-One of the original goals of Vibepollo was to prove a specific point: that an experienced developer could maintain a complex project using almost entirely AI‑generated code, as long as they provided the architecture and kept the system coherent.
+```bash
+sudo ufw allow Vibepollo
+```
 
-That idea hasn’t aged particularly well, not because it was wrong, but because the models scaled far faster than most projections. The result is that the “skill gap” in prompting and guiding the AI matters far less than it did when Vibepollo started. You still need engineering judgment and architecture, but it’s now dramatically easier to get high‑quality, end‑to‑end results without the same level of careful orchestration. So the original “prove it’s possible” goal is basically moot: it’s not a niche workflow anymore, it’s simply where the tools have gone.
+Use the first command for firewalld and the second for ufw. The host listens on TCP 47984, 47989,
+47990 and 48010, and UDP 47998 to 48000 and 48010.
 
----
+### 8. Pair a client
 
-## AI Models Used by Vibepollo
+Open <https://localhost:47990>, create the Web UI username and password, and enter the PIN your
+Moonlight client shows.
 
-Vibepollo has always been built with **Codex** as the primary workflow, and in practice that has meant mostly the **GPT family** (today: **GPT‑6.1**). I use it with the same principles as before: start from architecture, sanity‑check assumptions, and do the hard reasoning up front so the implementation lands cleanly.
+## Using it
 
-I mostly reach for GPT because it's usually faster and more precise for the way I work. I occasionally use **Claude Opus 5.5**, but rarely.
+**Stream a virtual output.** Turn on the virtual display (Virtual Screen) option in your client.
+Alternatively, set an application's **App display preference** to a virtual display in the Web UI.
+The host then adds `Virtual-1` at the client's resolution and refresh rate.
 
-Honestly, the choice of model doesn't matter much anymore. Current‑generation AI is good enough for 99% of software engineering tasks, so whichever capable model you prefer will get the job done.
+**Stream a physical output instead.** Set `output_name` to the connector name that
+`umbriel outputs` shows (for example `DP-2`). The output must be in SDR.
 
----
+**Settings** live in `/var/lib/vibepollo/vibepollo.conf` and the Web UI:
 
-## Sponsors
+| Setting | Effect |
+| --- | --- |
+| `virtual_display_layout` | `exclusive` (default) switches your other outputs off while streaming; `extended` keeps them on. |
+| `umbriel_resize_on_resume` | `enabled` lets the virtual output follow a client that resumes at another size. Default `disabled`. |
+| `dd_config_revert_delay` | How long, in milliseconds, the virtual output stays after a stream ends, so a quick reconnect keeps it. Default `3000`. |
+| `output_name` | The physical output to capture when no virtual output is requested. |
 
-<p align="center">
-  <a href="https://signpath.io?utm_source=foundation&amp;utm_medium=github&amp;utm_campaign=vibepollo">
-    <img src="docs/images/signpath.svg" alt="SignPath" width="420">
-  </a>
-</p>
+For HDR, enable HDR in the client and make sure it uses HEVC or AV1.
 
-Thank you to [SignPath.io](https://signpath.io?utm_source=foundation&utm_medium=github&utm_campaign=vibepollo)
-and the [SignPath Foundation](https://signpath.org?utm_source=foundation&utm_medium=github&utm_campaign=vibepollo)
-for sponsoring Vibepollo's Windows code signing.
+**Check that it works.** While a virtual output is streaming:
 
-### Code signing policy
+```bash
+umbriel outputs
+```
 
-Official Vibepollo Windows releases use free code signing provided by
-[SignPath.io](https://signpath.io?utm_source=foundation&utm_medium=github&utm_campaign=vibepollo), and a
-certificate by the [SignPath Foundation](https://signpath.org?utm_source=foundation&utm_medium=github&utm_campaign=vibepollo).
+```bash
+journalctl -b -t vibepollo-machine-host | grep -E 'Umbriel virtual output|capture dimensions|Color coding'
+```
 
-* **Committer and reviewer:** [Nonary](https://github.com/Nonary)
-* **Approver:** [Nonary](https://github.com/Nonary)
-* **Privacy:** Vibepollo transfers information to networked systems only for functionality requested by the user or
-  operator; it does not transmit user or runtime data to SignPath. Separately, SignPath's GitHub integration receives
-  the build artifacts, signing-request details, and GitHub-provided build-origin metadata needed to sign official
-  releases.
+`umbriel outputs` should list `Virtual-1` at the client's size. The log should show
+`Umbriel virtual output: streaming Virtual-1`, with `in HDR` for HDR clients, and capture
+dimensions that match the client.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| Controller logs `unsupported-session` | Check `desktop_backend` in `/etc/vibepollo/machine.conf` and that you logged in to the Umbriel session from SDDM or Plasma Login Manager. |
+| `Umbriel could not add a stream output: no free virtual connector` | Every `Virtual-N` connector is in use or the driver is not loaded. Run `sudo vibepollo driver status`; reboot if the kernel still holds an older driver. |
+| `Umbriel did not switch HDR on on Virtual-1` | Umbriel's HDR test commit failed. Stream in SDR and report it with the host log. |
+| `KMS supports SDR capture only` | HDR was requested for a physical output. Use a virtual output for HDR, or turn HDR off in the client. |
+| The virtual output keeps its old size on resume | Expected without `umbriel_resize_on_resume = enabled`. |
+| Moonlight sees the host but the stream fails | Open the UDP ports (see step 7). |
+| Audio crackles | Log out and back in once so the PipeWire drop-in applies. |
+
+Useful commands:
+
+```bash
+sudo journalctl -u vibepollo-session-controller.service -u vibepollo.service -b
+```
+
+```bash
+sudo vibepollo driver status
+```
+
+## Updating
+
+```bash
+cd Vibepollo-Umbriel && git pull --recurse-submodules
+```
+
+Then repeat step 3 from `cmake` onwards and step 4. Finish any stream first: installing stops the
+host. Builds from this fork share the upstream version number, so pacman reports a reinstall;
+that is expected.
+
+## Uninstalling
+
+```bash
+sudo pacman -R vibepollo
+```
+
+This removes the services and the driver but keeps your settings in `/var/lib/vibepollo` and
+`/etc/vibepollo`. Run `sudo vibepollo reset` before removing the package to delete them too.
+
+## Maintaining the fork
+
+Upstream Vibepollo is merged in rather than rebased, so the Umbriel commits keep their history:
+
+```bash
+git remote add vibepollo https://github.com/Nonary/Vibepollo.git
+```
+
+```bash
+git fetch vibepollo --tags && git merge vibepollo/master
+```
+
+After a merge, run the Linux tests (`ctest --test-dir build -R 'linux|kms|hyprland|umbriel|session|display'`),
+and push the newest upstream version tag along with `master`. The package version comes from
+that tag.
+
+## Credits and license
+
+Vibepollo-Umbriel builds on [Vibepollo](https://github.com/Nonary/Vibepollo) by Nonary,
+[Apollo](https://github.com/ClassicOldSong/Apollo) by ClassicOldSong and
+[Sunshine](https://github.com/LizardByte/Sunshine) by LizardByte. Umbriel is developed by
+[noctalia-dev](https://github.com/noctalia-dev/umbriel).
+
+Licensed under the [GNU General Public License v3.0](LICENSE). See [NOTICE](NOTICE) for
+third-party notices.

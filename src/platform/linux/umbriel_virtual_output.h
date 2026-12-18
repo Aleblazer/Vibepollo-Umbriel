@@ -1,0 +1,180 @@
+/**
+ * @file src/platform/linux/umbriel_virtual_output.h
+ * @brief Stream outputs for Umbriel desktops from hot-plugged vibeshine_drm connectors.
+ *
+ * Umbriel runs a wlroots DRM backend on the vibeshine_drm device, so connecting
+ * one of the managed Virtual-N connectors makes it create a real output that the
+ * root host captures through KMS. The output is then arranged with Umbriel's
+ * runtime config overrides, which last until the compositor exits and never
+ * touch the user's config file; deactivation unsets exactly what was set.
+ *
+ * Everything here works through operations_t so the sequencing can be tested
+ * without a compositor, a broker or the kernel module.
+ */
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace platf::linux_umbriel {
+  struct output_t {
+    std::string name;  ///< Connector name, e.g. DP-2 or Virtual-1.
+    std::string config_name;  ///< EDID "make model serial" that keys [output.<name>].
+    bool enabled {false};
+    int x {0};
+    int y {0};
+    int logical_width {0};
+    std::uint32_t width {0};  ///< Current mode.
+    std::uint32_t height {0};
+    std::uint32_t refresh_millihz {0};
+  };
+
+  struct request_t {
+    std::uint32_t width {0};
+    std::uint32_t height {0};
+    std::uint32_t refresh_millihz {0};
+    bool exclusive {false};  ///< Disable every other output while streaming.
+  };
+
+  struct override_t {
+    std::string config_name;
+    std::string key;
+
+    bool operator==(const override_t &) const = default;
+  };
+
+  struct active_t {
+    std::string connector;
+    std::string config_name;
+    std::vector<override_t> overrides;  ///< In the order they were set.
+  };
+
+  struct operations_t {
+    std::function<bool(const std::string &connector)> connector_free;
+    std::function<bool(const std::string &connector, std::uint32_t width, std::uint32_t height, std::uint32_t refresh_millihz)> request_mode;
+    std::function<bool(const std::string &connector, bool connected)> set_connected;
+    std::function<std::optional<std::vector<output_t>>()> list_outputs;
+    std::function<bool(const std::string &config_name, const std::string &key, const std::string &value)> set;
+    std::function<bool(const std::string &config_name, const std::string &key)> unset;
+    std::function<void(std::chrono::milliseconds)> sleep;
+  };
+
+  /** Umbriel's mode syntax, WIDTHxHEIGHT@RATE with at most three decimals. */
+  inline std::string mode_value(std::uint32_t width, std::uint32_t height, std::uint32_t refresh_millihz) {
+    auto value = std::to_string(width) + "x" + std::to_string(height) + "@" + std::to_string(refresh_millihz / 1000);
+    if (const auto fraction = refresh_millihz % 1000) {
+      auto digits = std::to_string(fraction + 1000).substr(1);
+      while (digits.back() == '0') digits.pop_back();
+      value += "." + digits;
+    }
+    return value;
+  }
+
+  /** Right of every other enabled output, top-aligned, so nothing overlaps. */
+  inline std::string placement(const std::vector<output_t> &outputs, const std::string &connector) {
+    int right = 0;
+    for (const auto &output : outputs) {
+      if (output.name == connector || !output.enabled) continue;
+      right = std::max(right, output.x + output.logical_width);
+    }
+    return std::to_string(right) + ",0";
+  }
+
+  inline const output_t *find_output(const std::vector<output_t> &outputs, const std::string &connector) {
+    for (const auto &output : outputs) {
+      if (output.name == connector) return &output;
+    }
+    return nullptr;
+  }
+
+  /**
+   * Unset every recorded override, newest first, then disconnect.
+   * Every step is attempted even after a failure; returns false if any failed.
+   */
+  inline bool deactivate(const operations_t &operations, const active_t &active) {
+    bool ok = true;
+    for (auto it = active.overrides.rbegin(); it != active.overrides.rend(); ++it) {
+      ok = operations.unset(it->config_name, it->key) && ok;
+    }
+    if (!active.connector.empty()) ok = operations.set_connected(active.connector, false) && ok;
+    return ok;
+  }
+
+  inline constexpr int publication_polls = 40;
+  inline constexpr std::chrono::milliseconds publication_interval {50};
+
+  /**
+   * Connect the first free connector of @p pool at the requested mode, wait for
+   * Umbriel to publish it and arrange it. On failure everything already done is
+   * undone and @p error says why.
+   */
+  inline std::optional<active_t> activate(
+    const operations_t &operations,
+    const std::vector<std::string> &pool,
+    const request_t &request,
+    std::string &error
+  ) {
+    active_t active;
+    for (const auto &connector : pool) {
+      if (operations.connector_free(connector)) {
+        active.connector = connector;
+        break;
+      }
+    }
+    if (active.connector.empty()) {
+      error = "no free virtual connector";
+      return std::nullopt;
+    }
+    if (!operations.request_mode(active.connector, request.width, request.height, request.refresh_millihz)) {
+      error = "the connector mode " + mode_value(request.width, request.height, request.refresh_millihz) + " was refused";
+      return std::nullopt;
+    }
+    if (!operations.set_connected(active.connector, true)) {
+      error = "connecting " + active.connector + " failed";
+      return std::nullopt;
+    }
+
+    std::optional<std::vector<output_t>> outputs;
+    const output_t *published = nullptr;
+    for (int poll = 0; poll < publication_polls && !published; ++poll) {
+      if (poll) operations.sleep(publication_interval);
+      outputs = operations.list_outputs();
+      published = outputs ? find_output(*outputs, active.connector) : nullptr;
+    }
+    if (!published || published->config_name.empty()) {
+      error = "Umbriel did not publish " + active.connector;
+      (void) deactivate(operations, active);
+      return std::nullopt;
+    }
+    active.config_name = published->config_name;
+
+    const auto apply = [&](const std::string &config_name, const std::string &key, const std::string &value) {
+      // Record before setting: a set whose completion is unknown is still unset.
+      active.overrides.push_back({config_name, key});
+      return operations.set(config_name, key, value);
+    };
+    bool ok = apply(active.config_name, "position", placement(*outputs, active.connector));
+    if (ok && (published->width != request.width || published->height != request.height ||
+               published->refresh_millihz != request.refresh_millihz)) {
+      ok = apply(active.config_name, "mode", mode_value(request.width, request.height, request.refresh_millihz));
+    }
+    if (ok && !published->enabled) ok = apply(active.config_name, "enabled", "true");
+    if (ok && request.exclusive) {
+      for (const auto &output : *outputs) {
+        if (output.name == active.connector || !output.enabled) continue;
+        if (!(ok = apply(output.config_name, "enabled", "false"))) break;
+      }
+    }
+    if (!ok) {
+      error = "configuring " + active.connector + " in Umbriel failed";
+      (void) deactivate(operations, active);
+      return std::nullopt;
+    }
+    return active;
+  }
+}  // namespace platf::linux_umbriel

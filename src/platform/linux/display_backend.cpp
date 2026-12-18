@@ -9,12 +9,14 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rtsp.h"
+#include "umbriel_virtual_output.h"
 
 #include <display_device/json.h>
 #include <algorithm>
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #ifdef SUNSHINE_BUILD_GAMESCOPE
@@ -25,7 +27,9 @@ namespace platf::linux_display {
   namespace {
     // An explicit capability subset: capture existing physical SDR scanout.
     // No KScreen, connector lease, topology restoration or X11 authority is
-    // inferred from the presence of a running compositor process.
+    // inferred from the presence of a running compositor process. Umbriel adds
+    // SDR stream outputs on hot-plugged managed connectors, which it drives
+    // itself; see umbriel_virtual_output.h.
     class kms_desktop_backend_t final : public backend_t {
       static bool physical_output(const std::string &name) {
         const auto separator = name.find_last_of(':');
@@ -35,6 +39,46 @@ namespace platf::linux_display {
       }
 
       static std::string label() { return kms_desktop_label(); }
+
+      static bool umbriel() { return std::string_view {kms_desktop_label()} == "Umbriel"; }
+
+      static std::string connector_of(const std::string &name) {
+        const auto separator = name.find_last_of(':');
+        return separator == std::string::npos ? name : name.substr(separator + 1);
+      }
+
+      static prepared_display_t prepare_virtual(rtsp_stream::launch_session_t &session) {
+        const auto width = session.resolution_override ? session.resolution_override->width : session.width;
+        const auto height = session.resolution_override ? session.resolution_override->height : session.height;
+        const linux_umbriel::request_t request {
+          static_cast<std::uint32_t>(std::max(0, width)),
+          static_cast<std::uint32_t>(std::max(0, height)),
+          rtsp_stream::effective_display_refresh_millihz(session),
+          session.virtual_display_layout_override.value_or(config::video.virtual_display_layout) ==
+            config::video_t::virtual_display_layout_e::exclusive,
+        };
+        std::string reason;
+        const auto connector = linux_umbriel::stream_outputs().acquire(request, reason);
+        session.virtual_display_device_id.clear();
+        session.virtual_display_ready_since.reset();
+        session.virtual_display_hdr_enabled.reset();
+        session.virtual_display_recreated_on_demand = false;
+        session.virtual_display_needs_resume_apply = false;
+        if (!connector) {
+          session.virtual_display = false;
+          session.virtual_display_failed = true;
+          BOOST_LOG(error) << "Umbriel virtual output: " << reason;
+          return {false, {}, "Umbriel could not add a stream output: " + reason};
+        }
+        BOOST_LOG(info) << "Umbriel virtual output: streaming " << *connector << " for client '" << session.client_name << "'";
+        session.output_name_override = *connector;
+        session.virtual_display = true;
+        session.virtual_display_failed = false;
+        session.virtual_display_device_id = *connector;
+        session.virtual_display_hdr_enabled = false;
+        session.virtual_display_ready_since = std::chrono::steady_clock::now();
+        return {true, *connector, {}};
+      }
 
       // Encoder probing resolves the capture target before any client session,
       // so an unset or unknown output_name otherwise leaves the host unready
@@ -64,9 +108,14 @@ namespace platf::linux_display {
         const bool virtual_requested = session.virtual_display ||
           session.client_virtual_display_override.value_or(session.client_requests_virtual_display) ||
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
-        if (virtual_requested || rtsp_stream::hdr_capture_required(session, config::video)) {
+        if (rtsp_stream::hdr_capture_required(session, config::video)) {
           session.virtual_display_failed = true;
-          return {false, {}, label() + " KMS supports existing physical SDR outputs only; disable private/Remote Monitor and native HDR capture requests"};
+          return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
+        }
+        if (virtual_requested && umbriel()) return prepare_virtual(session);
+        if (virtual_requested) {
+          session.virtual_display_failed = true;
+          return {false, {}, label() + " KMS supports existing physical SDR outputs only; disable private/Remote Monitor requests"};
         }
         const auto devices = enumerate_devices(display_device::DeviceEnumerationDetail::Full);
         const auto requested = session.output_name_override.value_or(config::video.output_name);
@@ -93,14 +142,16 @@ namespace platf::linux_display {
       capabilities_t capabilities() const override {
         const std::string_view selected = kms_desktop_label();
         if (selected == "Hyprland") return {"hyprland-kms-physical-sdr"};
-        if (selected == "Umbriel") return {"umbriel-kms-physical-sdr"};
+        // Umbriel stream outputs are SDR; the name keeps the controller's capability check.
+        if (selected == "Umbriel") return {"umbriel-kms-physical-sdr", true, !linux_private_display::kms_desktop_connector_pool().empty(), false};
         return {"unknown"};
       }
 
       std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail) const override {
         display_device::EnumeratedDeviceList result;
+        const auto stream_output = umbriel() ? linux_umbriel::stream_outputs().connector() : std::nullopt;
         for (const auto &name : platf::display_names()) {
-          if (!physical_output(name)) continue;
+          if (!physical_output(name) && connector_of(name) != stream_output) continue;
           display_device::EnumeratedDevice device;
           device.m_device_id = name;
           device.m_display_name = name;
@@ -131,6 +182,30 @@ namespace platf::linux_display {
         return "__unsupported-kms-desktop-output__";
       }
       bool reset_persistence() const override { return false; }
+
+      bool initialize() const override {
+        if (umbriel()) linux_umbriel::stream_outputs().recover();
+        return true;
+      }
+
+      bool revert() const override {
+        return !umbriel() || linux_umbriel::stream_outputs().release();
+      }
+
+      void schedule_revert(std::chrono::milliseconds delay, std::string reason) const override {
+        if (!umbriel()) return;
+        auto &outputs = linux_umbriel::stream_outputs();
+        if (!outputs.connector()) return;
+        BOOST_LOG(info) << "Umbriel virtual output: removing it in " << delay.count() << "ms (" << reason << ")";
+        std::thread([&outputs, delay, generation = outputs.generation()] {
+          std::this_thread::sleep_for(delay);
+          (void) outputs.release_if(generation);
+        }).detach();
+      }
+
+      void cancel_scheduled_revert() const override {
+        if (umbriel()) linux_umbriel::stream_outputs().cancel_pending();
+      }
     };
 
     class desktop_backend_t final : public backend_t {

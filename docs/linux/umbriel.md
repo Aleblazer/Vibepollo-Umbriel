@@ -75,11 +75,18 @@ Capture stays on that connector for the whole stream. If it powers off (idle
 DPMS or `umbriel msg dpms-off`), the stream pauses and resumes when the output
 comes back; it never moves to another monitor.
 
-Not yet supported: private/virtual stream outputs, HDR streams, display mode,
-layout and power changes, touchscreen mapping and application focus. These
-requests fail with an explanation, as with Hyprland. Umbriel's own
-`umbriel output-create`, `dpms-on/off` and per-output HDR settings are
-candidates for later work.
+Virtual stream outputs (SDR): when a client or application asks for a
+virtual display, the host connects a free managed `Virtual-N` connector at the
+client's mode, waits for Umbriel to add it, places it right of the other
+outputs and streams it. With `virtual_display_layout = exclusive` the other
+outputs are switched off for the stream. All of this uses Umbriel's runtime
+overrides (`umbriel config set`), so `config.toml` is never edited, and it is
+undone when the stream ends or after the configured revert delay. See
+[umbriel-virtual-output.md](umbriel-virtual-output.md).
+
+Not yet supported: HDR streams, display mode, layout and power changes on
+physical outputs, touchscreen mapping and application focus. These requests
+fail with an explanation, as with Hyprland.
 
 Before calling a machine supported, test greeter → Umbriel → logout, Plasma ↔
 Umbriel switching without reboot, compositor restart, lock/unlock, idle DPMS,

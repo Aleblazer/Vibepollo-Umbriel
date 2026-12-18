@@ -24,8 +24,11 @@ program = r'''
 #include <vector>
 #include <iostream>
 #include <mutex>
+#include <set>
 #include <sstream>
+#include <thread>
 #include "src/hdr_stream_policy.h"
+#include "src/platform/linux/umbriel_virtual_output.h"
 std::ostringstream logged;
 #define BOOST_LOG(level) logged
 namespace display_device {
@@ -37,7 +40,9 @@ std::string toJson(const EnumeratedDeviceList&, std::nullopt_t) { return "[]"; }
 namespace config {
 struct video_t {
  enum class virtual_display_mode_e { disabled, per_client, shared };
+ enum class virtual_display_layout_e { exclusive, extended };
  virtual_display_mode_e virtual_display_mode=virtual_display_mode_e::disabled;
+ virtual_display_layout_e virtual_display_layout=virtual_display_layout_e::extended;
  std::string output_name;
  bool rtx_hdr=false, runtime_rtx_hdr_override=false;
  struct { std::vector<std::string> virtual_display_outputs={"Reserved-1"}; } dd;
@@ -54,10 +59,16 @@ struct launch_session_t {
  std::optional<bool> client_virtual_display_override;
  std::optional<config::video_t::virtual_display_mode_e> virtual_display_mode_override;
  std::string virtual_display_device_id="old";
- std::optional<int> virtual_display_ready_since=3;
+ std::optional<std::chrono::steady_clock::time_point> virtual_display_ready_since=std::chrono::steady_clock::time_point {std::chrono::seconds {3}};
+ int width=2184, height=1968, fps=120;
+ std::string client_name="client";
+ struct resolution_override_t { int width, height; };
+ std::optional<resolution_override_t> resolution_override;
+ std::optional<config::video_t::virtual_display_layout_e> virtual_display_layout_override;
  std::optional<bool> virtual_display_hdr_enabled=true;
  std::optional<std::string> output_name_override;
 };
+std::uint32_t effective_display_refresh_millihz(const launch_session_t& session) { return session.fps * 1000; }
 bool effective_hdr_requested(const launch_session_t& session) {
  return session.hdr && !session.force_sdr && !session.prefer_sdr_10bit;
 }
@@ -67,6 +78,31 @@ bool hdr_capture_required(const launch_session_t& session, const config::video_t
 }
 }
 namespace platf {
+namespace linux_umbriel {
+int constructions=0;
+std::vector<std::string> umbriel_log;
+std::optional<active_t> journal;
+std::set<std::string> connected;
+stream_outputs_t &stream_outputs() {
+ static stream_outputs_t outputs = [] {
+  ++constructions;
+  operations_t ops;
+  ops.connector_free=[](const std::string& c){ return !connected.contains(c); };
+  ops.request_mode=[](const std::string& c,std::uint32_t w,std::uint32_t h,std::uint32_t r){ umbriel_log.push_back("mode "+c+" "+mode_value(w,h,r)); return true; };
+  ops.set_connected=[](const std::string& c,bool on){ umbriel_log.push_back((on?"connect ":"disconnect ")+c); if(on) connected.insert(c); else connected.erase(c); return true; };
+  ops.list_outputs=[]() -> std::optional<std::vector<output_t>> {
+   std::vector<output_t> list {{"DP-2","LG SDQHD",true,0,0,2560,2560,2880,59982}};
+   for(const auto& c : connected) list.push_back({c,"VBS "+c,true,6400,0,2184,2184,1968,120000});
+   return list; };
+  ops.set=[](const std::string& n,const std::string& k,const std::string& v){ umbriel_log.push_back("set "+n+" "+k+" "+v); return true; };
+  ops.unset=[](const std::string& n,const std::string& k){ umbriel_log.push_back("unset "+n+" "+k); return true; };
+  ops.sleep=[](std::chrono::milliseconds){};
+  ops.record=[](const active_t& a){ journal=a; };
+  return stream_outputs_t {ops, {[]{ return journal; }, []{ journal.reset(); }}, []{ return std::vector<std::string> {"Virtual-1","Virtual-2"}; }};
+ }();
+ return outputs;
+}
+}
 std::vector<std::string> outputs={"/dev/dri/card0:Virtual-1", "DP-1", "Reserved-1", "DP-2"};
 std::vector<std::string> display_names() { return outputs; }
 namespace linux_private_display {
@@ -74,6 +110,8 @@ int mutations=0;
 struct prepared { bool active; std::string output_name, error; };
 prepared prepare_session(rtsp_stream::launch_session_t&, bool, bool) { ++mutations; return {true,"Virtual-1",{}}; }
 bool is_kernel_output(const std::string& name) { return name=="Virtual-1"; }
+std::vector<std::string> pool={"Virtual-1","Virtual-2"};
+std::vector<std::string> kms_desktop_connector_pool() { return pool; }
 bool capable() { return true; } bool ready() { return true; } bool hdr_capable() { return true; }
 std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail) { return {}; }
 bool initialize() { ++mutations; return true; }
@@ -143,6 +181,8 @@ int main() {
  assert(backend.initialize() && backend.apply_session(session) && backend.revert());
  backend.schedule_revert({},"disconnect"); backend.cancel_scheduled_revert();
  assert(!backend.reset_persistence() && !linux_private_display::mutations);
+ // Hyprland never reaches the Umbriel output manager.
+ assert(!linux_umbriel::constructions);
  for(int trigger=0;trigger<4;++trigger) {
    session={};
    if(trigger==0) session.virtual_display=true;
@@ -168,8 +208,57 @@ int main() {
  setenv("VIBEPOLLO_SESSION_BACKEND","umbriel-kms",1);
  assert(&linux_display::backend()==&backend && linux_display::kms_desktop_session());
  assert(std::string(backend.capabilities().backend_name)=="umbriel-kms-physical-sdr");
- session={}; session.virtual_display=true;
- assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS supports existing physical SDR outputs only"));
+ // Umbriel advertises SDR stream outputs while managed connectors exist.
+ assert(backend.capabilities().independent_outputs && backend.capabilities().independent_outputs_ready);
+ assert(!backend.capabilities().independent_outputs_hdr);
+ linux_private_display::pool.clear();
+ assert(backend.capabilities().independent_outputs && !backend.capabilities().independent_outputs_ready);
+ linux_private_display::pool={"Virtual-1","Virtual-2"};
+ outputs={"Virtual-1", "DP-1", "Reserved-1", "DP-2"};
+ // A stale journal from a host that stopped without releasing is undone first.
+ linux_umbriel::journal=linux_umbriel::active_t {"Virtual-2","VBS Virtual-2",{{"VBS Virtual-2","position"},{"LG SDQHD","enabled"}}};
+ assert(backend.initialize());
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"unset LG SDQHD enabled","unset VBS Virtual-2 position","disconnect Virtual-2"}));
+ assert(!linux_umbriel::journal); linux_umbriel::umbriel_log.clear();
+ // A virtual request hot-plugs a connector at the client mode and pins capture to it.
+ session={}; session.virtual_display=true; session.resolution_override={{1920,1080}};
+ result=backend.prepare_session(session,true,true);
+ assert(result.error.empty() && result.owns_output && result.output_name=="Virtual-1");
+ assert(session.virtual_display && !session.virtual_display_failed && session.virtual_display_device_id=="Virtual-1");
+ assert(session.output_name_override=="Virtual-1" && session.virtual_display_ready_since && session.virtual_display_hdr_enabled==false);
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"mode Virtual-1 1920x1080@120","connect Virtual-1",
+   "set VBS Virtual-1 position 2560,0","set VBS Virtual-1 mode 1920x1080@120"}));
+ assert(linux_umbriel::journal && linux_umbriel::journal->overrides.size()==2);
+ // The stream output is a capture target only while it is active and selected.
+ config::runtime_output="Virtual-1";
+ assert(backend.capture_target("Virtual-1")=="Virtual-1" && backend.capture_target("DP-2")=="__unsupported-kms-desktop-output__");
+ assert(backend.capture_target("Reserved-1")=="__unsupported-kms-desktop-output__");
+ // A second session shares the output; nothing else is plugged.
+ linux_umbriel::umbriel_log.clear(); session={}; session.client_requests_virtual_display=true;
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && linux_umbriel::umbriel_log.empty());
+ // A reconnect cancels a scheduled removal; an unchanged schedule removes it.
+ backend.schedule_revert(std::chrono::milliseconds {20},"stream-end delay"); backend.cancel_scheduled_revert();
+ std::this_thread::sleep_for(std::chrono::milliseconds {100});
+ assert(linux_umbriel::umbriel_log.empty() && linux_umbriel::connected.contains("Virtual-1"));
+ backend.schedule_revert(std::chrono::milliseconds {20},"stream-end delay");
+ for(int wait=0;wait<200 && linux_umbriel::connected.contains("Virtual-1");++wait) std::this_thread::sleep_for(std::chrono::milliseconds {10});
+ assert((linux_umbriel::umbriel_log==std::vector<std::string> {"unset VBS Virtual-1 mode","unset VBS Virtual-1 position","disconnect Virtual-1"}));
+ assert(!linux_umbriel::journal);
+ assert(backend.capture_target("Virtual-1")=="__unsupported-kms-desktop-output__");
+ config::runtime_output.reset();
+ // Exclusive layout disables the physical outputs; revert restores them.
+ linux_umbriel::umbriel_log.clear(); session={}; session.virtual_display=true;
+ session.virtual_display_layout_override=config::video_t::virtual_display_layout_e::exclusive;
+ assert(backend.prepare_session(session,true,true).owns_output);
+ assert(linux_umbriel::umbriel_log.back()=="set LG SDQHD enabled false");
+ linux_umbriel::umbriel_log.clear();
+ assert(backend.revert() && linux_umbriel::umbriel_log.front()=="unset LG SDQHD enabled" && linux_umbriel::connected.empty());
+ assert(backend.revert());  // nothing left to undo
+ // HDR capture stays refused, virtual or not.
+ session={}; session.virtual_display=true; session.hdr=true;
+ assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS supports SDR capture only"));
+ assert(linux_umbriel::connected.empty());
+ outputs={"/dev/dri/card0:Virtual-1"};
  session={}; session.output_name_override="DP-2";
  assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS requires"));
  setenv("VIBEPOLLO_SESSION_BACKEND","umbriel",1);
@@ -177,7 +266,7 @@ int main() {
  setenv("VIBEPOLLO_SESSION_BACKEND","kwin",1);
  assert(linux_display::backend().capabilities().independent_outputs);
  assert(linux_display::backend().initialize() && linux_private_display::mutations==1);
- std::cout << "PASS: production Hyprland and Umbriel physical output selection, unsupported requests, no topology mutation and KWin fallback\n";
+ std::cout << "PASS: production Hyprland and Umbriel physical output selection, Umbriel stream outputs with journaled recovery and delayed removal, no KScreen mutation and KWin fallback\n";
 }
 '''
 with tempfile.TemporaryDirectory() as directory:

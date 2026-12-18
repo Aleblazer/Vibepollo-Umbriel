@@ -1,8 +1,9 @@
-# Umbriel virtual stream outputs (design draft)
+# Umbriel virtual stream outputs
 
-Status: design and scaffolding; the hot-plug path is confirmed by hand (below). Nothing here is user-facing yet; the
-`umbriel-kms` backend still captures existing physical SDR outputs only (see
-[umbriel.md](umbriel.md)).
+Status: implemented on the host and covered by unit tests; not yet verified in
+a live stream. The hot-plug path was confirmed by hand (below). The
+`umbriel-kms` backend advertises SDR stream outputs and creates one when a
+client or application asks for a virtual display (see [umbriel.md](umbriel.md)).
 
 ## Goal
 
@@ -38,11 +39,12 @@ without the kernel module.
 
 | Piece | Where | State |
 |---|---|---|
-| Hot-plug `Virtual-N` | root vkms-control broker (`LinuxControlClient::set_connector`) | exists; `broker_set_connected` refuses KMS desktops today |
+| Hot-plug `Virtual-N` | root vkms-control broker (`LinuxControlClient::set_connector`) via `set_kms_desktop_connector` | **done**, Umbriel only |
 | Read Umbriel outputs | session broker `umbriel-outputs` → `umbriel outputs --json` | **done** (8180b1d87) |
 | Configure outputs | session broker `umbriel-output-set/-unset` → `umbriel config set/unset output."<config_name>".<key>` | **done**, literals verified live |
-| Session backend | `kms_desktop_backend_t` (display_backend.cpp) gains a virtual-output path for Umbriel only | not started |
-| Restore after host crash | journal of overrides applied, replayed as `unset` on next start | not started |
+| Sequencing | `umbriel_virtual_output.h` (`activate`, `deactivate`, `stream_outputs_t`) | **done** |
+| Session backend | `kms_desktop_backend_t` (display_backend.cpp): virtual path, capture of the active output, revert and delayed revert, Umbriel only | **done** |
+| Restore after host crash | journal `<appdata>/umbriel_virtual_output.json`, written before each step and undone on the next start | **done** |
 | HDR | `output."<name>".hdr = "on"` on the virtual output plus the existing vkms HDR EDID and colorop support | later |
 | Noctalia plugin | optional companion, see below | not started |
 
@@ -58,21 +60,30 @@ Umbriel keys output blocks by the EDID config name (`make model serial`), not
 the connector, so the backend resolves `Virtual-N` to its `config_name` from
 `umbriel outputs --json` before configuring it.
 
-### Session flow (proposed)
+### Session flow
 
-1. `prepare_session` (client asked for a virtual display): choose a free
-   `Virtual-N`, write its `requested_mode` (already done by the vkms broker),
-   connect it.
-2. Wait for `umbriel-outputs` to list the connector; read its `config_name`.
-3. `umbriel-output-set <name> mode WxH@R`, `position` to the right of the
-   physical outputs, `enabled true`. For "only this display", also
-   `enabled false` on each physical output, recording every key set.
-4. Capture `Virtual-N` through KMS (`capture_target` pins it, as it pins the
-   physical output now).
-5. Revert: `umbriel-output-unset` every recorded key, then disconnect.
+1. `prepare_session` (client or application asked for a virtual display):
+   choose the first disconnected managed `Virtual-N`, admit the client mode
+   through the vkms broker's `requested_mode`, connect it.
+2. Poll `umbriel-outputs` (up to 2 s) until the connector is listed; read its
+   `config_name`.
+3. `umbriel-output-set` `position` to the right of the other enabled outputs,
+   `mode WxH@R` if Umbriel picked another mode, `enabled true` if it is off.
+   With `virtual_display_layout = exclusive`, also `enabled false` on every
+   other enabled output. Each key is journaled before it is set.
+4. Pin the session to `Virtual-N`; `capture_target` accepts it only while it
+   is the active stream output and the selected output.
+5. A later session while it is active shares it. Revert (stream end, or the
+   configured revert delay) unsets every recorded key, newest first, then
+   disconnects. A reconnect within the delay cancels the removal.
 
-`virtual_display_mode` stays `disabled` in the machine host override until
-this path is tested; the controller and broker identity need no change.
+Any failure in steps 1–3 undoes what was already done, and the session fails
+with the reason. Native HDR requests are still refused. The primary/isolated
+layouts are treated as `extended`.
+
+`virtual_display_mode` stays `disabled` in the machine host override, so the
+host never creates an output on its own; the controller and broker identity
+need no change.
 
 ## Hot-plug experiment results (Umbriel 1.1.0, RX 9070 XT, Dec 17 2026)
 
@@ -99,17 +110,16 @@ Connecting `Virtual-1` through configfs, with no stream running:
 
 1. **Scan-out cost.** wlroots scans out primary-GPU buffers on card2 (no mgpu
    blit renderer). Measure frame pacing at 120 Hz while a stream captures it.
-2. **KMS capture of the virtual connector** under the KMS desktop backend:
-   `capture_target` must accept the session's `Virtual-N` while still refusing
-   physical outputs the session did not select.
+2. **KMS capture of the virtual connector**: `capture_target` now accepts the
+   active `Virtual-N` when it is selected; still to be confirmed live that
+   kmsgrab captures it on the `vibeshine_drm` card.
 3. **Mode changes mid-stream** and how Umbriel reacts to the connector's
    `requested_mode`/EDID changing while connected.
 4. **Broker mutation locking.** `display-apply` takes the display-borrow
    mutation path; the Umbriel `set/unset` operations should too before the host
    relies on them.
-5. **Lease ownership.** The experiment wrote configfs directly. The real path
-   must go through the vkms-control broker so its connector leases stay
-   authoritative; `broker_set_connected` currently refuses KMS desktops.
+5. **Lease ownership.** Resolved: connects and disconnects go through the
+   vkms-control broker with the same leases as the KWin path.
 
 ## Noctalia plugin (optional companion)
 

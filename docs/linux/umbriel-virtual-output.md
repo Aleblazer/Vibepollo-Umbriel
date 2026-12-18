@@ -1,7 +1,7 @@
 # Umbriel virtual stream outputs
 
-Status: implemented on the host and covered by unit tests; not yet verified in
-a live stream. The hot-plug path was confirmed by hand (below). The
+Status: implemented and streaming. A client "virtual screen" launch was
+verified live on Dec 17 2026 (results below). The
 `umbriel-kms` backend advertises SDR stream outputs and creates one when a
 client or application asks for a virtual display (see [umbriel.md](umbriel.md)).
 
@@ -108,15 +108,33 @@ Connecting `Virtual-1` through configfs, with no stream running:
   off; the physical outputs were never touched.
 - Disconnecting removed the output with `0 windows relocated`.
 
+## Live stream results (Umbriel 1.1.0, RX 9070 XT, Dec 17 2026)
+
+A Moonlight-family client launched Desktop with its virtual screen option at
+2184x1968@120:
+
+- The host connected `Virtual-1` and admitted the mode. Umbriel listed the
+  output with its previous mode list, so the one-reconnect fallback ran;
+  after it Umbriel offered and used 2184x1968@120 at position 6400,0.
+- kmsgrab captured connector 92 on the `vibeshine_drm` card with event-driven
+  capture; Vulkan AV1 encoded 2184x1968 at 120 fps. The picture looked right
+  and smooth on the client.
+- The default `virtual_display_layout` is `exclusive`, so both physical
+  outputs were switched off for the stream (`enabled = false` overrides).
+- Two launch fixes came out of this: the mode is admitted only after
+  connecting (the broker refuses a mode on a connector the caller has not
+  connected), and KMS desktops skip the KScreen per-client identity
+  reservation, which otherwise refused the launch as a full client limit.
+- kmsgrab warns that the virtual CRTC has no cursor plane.
+
 ## Open questions
 
 1. **Scan-out cost.** wlroots scans out primary-GPU buffers on card2 (no mgpu
    blit renderer). Measure frame pacing at 120 Hz while a stream captures it.
-2. **KMS capture of the virtual connector**: `capture_target` now accepts the
-   active `Virtual-N` when it is selected; still to be confirmed live that
-   kmsgrab captures it on the `vibeshine_drm` card.
-3. **Mode changes mid-stream** and how Umbriel reacts to the connector's
-   `requested_mode`/EDID changing while connected.
+2. **KMS capture of the virtual connector**: resolved, it works (above).
+3. **Mode changes mid-stream**: Umbriel does not re-read a connected
+   connector's mode list when `requested_mode` changes; a reconnect is needed.
+   A client that changes mode mid-stream is not handled yet.
 4. **Broker mutation locking.** `display-apply` takes the display-borrow
    mutation path; the Umbriel `set/unset` operations should too before the host
    relies on them.

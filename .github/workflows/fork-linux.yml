@@ -1,0 +1,28 @@
+---
+# Fork-only file, so that merges from Nonary/Vibepollo never conflict with it.
+# Upstream's ci.yml skips the test suite on pull requests, and validate-linux.yml
+# only runs in Nonary/Vibepollo. This builds the Arch package and runs the whole
+# CTest suite, including the test_component_linux_umbriel_* tests. No secrets.
+name: Fork Linux
+permissions: {}
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  arch:
+    name: Arch package and tests
+    if: github.repository != 'Nonary/Vibepollo'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-archlinux.yml
+    with:
+      release_commit: ${{ github.sha }}
+      release_version: 2.0.0-pr-validation
+      validation_only: true
+      build_tests: true

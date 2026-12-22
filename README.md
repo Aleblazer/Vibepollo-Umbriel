@@ -104,6 +104,16 @@ sudo pacman -S --needed base-devel git cmake ninja nodejs npm dkms
 sudo pacman -S --needed "$(pacman -Qqo /usr/lib/modules/$(uname -r)/vmlinuz)-headers"
 ```
 
+The package is compiled with GCC 14, which Arch no longer keeps in its regular repositories. If
+`pacman -Si gcc14` finds nothing, install the signed packages from the Arch Linux Archive (the same
+ones CI uses):
+
+```bash
+sudo pacman -U https://archive.archlinux.org/packages/g/gcc14-libs/gcc14-libs-14.3.1+r416+g44d5743651c4-2-x86_64.pkg.tar.zst https://archive.archlinux.org/packages/g/gcc14/gcc14-14.3.1+r416+g44d5743651c4-2-x86_64.pkg.tar.zst
+```
+
+If `pacman -Si gcc14` does find it, `makepkg` installs it for you in step 3.
+
 On NVIDIA, also install `cuda` now; the build detects it and enables NVENC:
 
 ```bash
@@ -158,16 +168,16 @@ sudo systemctl enable --now vibepollo-session-controller.service
 
 ### 5. Select the Umbriel backend
 
-Add one `desktop_backend` line to `/etc/vibepollo/machine.conf`. Use `auto` if you also log in to
-Plasma sometimes, or `umbriel-kms` to always treat your session as Umbriel. The file must keep a
-single `desktop_backend` line, so this command adds it only when none exists:
+Installing the package writes `desktop_backend=kwin` to `/etc/vibepollo/machine.conf`. Change it to
+`auto`, which uses Umbriel for Umbriel sessions and KWin for Plasma sessions:
 
 ```bash
-sudo grep -q '^desktop_backend=' /etc/vibepollo/machine.conf || echo 'desktop_backend=auto' | sudo tee -a /etc/vibepollo/machine.conf
+sudo sed -i 's/^desktop_backend=.*/desktop_backend=auto/' /etc/vibepollo/machine.conf
 ```
 
-If a line is already there, change it with `sudoedit /etc/vibepollo/machine.conf`. The controller
-reads the file again on its own; nothing needs restarting.
+To treat every session as Umbriel, use `umbriel-kms` instead of `auto`. The file must keep a single
+`desktop_backend` line. Package updates keep your choice, and the controller reads the file again on
+its own; nothing needs restarting.
 
 ### 6. Reboot and log in to Umbriel
 
@@ -256,6 +266,13 @@ sudo vibepollo driver status
 
 ```bash
 cd Vibepollo-Umbriel && git pull --recurse-submodules
+```
+
+Remove the packages from the previous build. Otherwise `makepkg` stops because the package already
+exists, or `pacman` is given two versions at once:
+
+```bash
+rm -f build/pkg/*.pkg.tar.zst
 ```
 
 Then repeat step 3 from `cmake` onwards and step 4. Finish any stream first: installing stops the

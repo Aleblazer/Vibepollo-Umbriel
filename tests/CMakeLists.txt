@@ -1597,7 +1597,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     target_compile_options(test_linux_umbriel_outputs_json PRIVATE -UNDEBUG)
     add_test(NAME test_component_linux_umbriel_outputs_json COMMAND test_linux_umbriel_outputs_json)
     set_tests_properties(test_component_linux_umbriel_outputs_json PROPERTIES LABELS "component")
-    set_tests_properties(test_component_linux_hyprland_broker PROPERTIES LABELS "component")
+    set_tests_properties(test_component_linux_hyprland_broker PROPERTIES LABELS "component" TIMEOUT 30)
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_backend
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_hyprland_backend.py"

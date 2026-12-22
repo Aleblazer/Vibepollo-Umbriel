@@ -101,6 +101,34 @@ validated PQ metadata is accepted and metadata changes reinitialize capture as
 they do on KWin. HDR on physical outputs stays refused: Umbriel can switch
 them on its own (`hdr = "auto"`).
 
+### Display lock
+
+The session broker runs `umbriel-output-set` and `umbriel-output-unset` under
+`/run/vibepollo/display-mutation.lock`, the lock `display-apply` and connector
+changes take. `umbriel-outputs` only reads and takes no lock. The rules differ
+from `display-apply` in three ways, all so that a stream's end can always
+restore the monitors:
+
+- **It waits, up to 1 s.** `display-apply` gives up at once if the lock is
+  taken. Activation and release send several requests back to back between
+  connector changes, and the previous owner may still be closing the lock after
+  its reply. For the same reason the broker now unlocks before it reports a
+  worker's exit. The wait ends early if the host disconnects.
+- **It writes no uncertainty marker.** `display-apply` leaves a sticky marker
+  when it fails or its completion is unknown, and an administrator must clear
+  it. An Umbriel override is idempotent, journaled before it is set and undone
+  either way, so a marker would only block that undo.
+- **An unset proceeds without the lock** if the wait runs out, the marker is
+  set or the lock file is unusable, and logs that it did. A host whose
+  connector change was not confirmed keeps the lock until it exits, so refusing
+  would leave the disabled monitors off. A set is refused in those cases, which
+  fails the launch and undoes it.
+
+No deadlock follows from this: the host never holds the lock across an Umbriel
+request (connector changes release it before returning), every wait is bounded,
+and a CLI that hangs is killed after the 5 s display deadline or as soon as the
+host disconnects.
+
 `virtual_display_mode` stays `disabled` in the machine host override, so the
 host never creates an output on its own; the controller and broker identity
 need no change.
@@ -168,9 +196,8 @@ A Moonlight-family client launched Desktop with its virtual screen option at
    list when `requested_mode` changes, so a resume at another size reconnects
    the output (handled; capture restarts with the new size). A mode change
    inside one running stream has no protocol path today.
-4. **Broker mutation locking.** `display-apply` takes the display-borrow
-   mutation path; the Umbriel `set/unset` operations should too before the host
-   relies on them.
+4. **Broker mutation locking.** Resolved: `umbriel-output-set/-unset` take the
+   same lock as `display-apply` (see "Display lock" above).
 5. **Lease ownership.** Resolved: connects and disconnects go through the
    vkms-control broker with the same leases as the KWin path.
 

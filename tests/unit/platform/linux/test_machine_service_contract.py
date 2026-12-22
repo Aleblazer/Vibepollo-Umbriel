@@ -601,6 +601,11 @@ relay_worker = broker.split("static int relay_worker(", 1)[1].split("\n#include 
 require(relay_worker, "if(!display_borrow_clear_uncertainty(mutation_lock))", "marker clear failure reports unknown completion")
 if relay_worker.index("display_borrow_clear_uncertainty(mutation_lock)") > relay_worker.index("VIBEPOLLO_SESSION_EXIT"):
     raise AssertionError("durable mutation marker must be retired before clean completion is acknowledged")
+require(broker, "if (!umbriel_mutation_admit(STDIN_FILENO, mutation_lock, request.argv[1]))", "Umbriel output mutations take the display lock before their worker starts")
+if broker.index("if (!umbriel_mutation_admit(STDIN_FILENO") > broker.index("const pid_t worker = spawn_worker(&request"):
+    raise AssertionError("Umbriel lock admission must precede the worker")
+if relay_worker.index("flock(mutation_lock, LOCK_UN)") > relay_worker.index("VIBEPOLLO_SESSION_EXIT"):
+    raise AssertionError("the display lock must be released before completion is acknowledged")
 require(broker, "if (!worker_exited) return VIBEPOLLO_SESSION_COMPLETION_UNKNOWN", "no acknowledgement before reap")
 require(broker, "terminate_display_worker(worker, worker_exited, status, signal_cross_uid_worker)", "display cancellation before acknowledgement")
 require(broker, "display_mutating && (cancelled || WIFSIGNALED(status))", "interrupted compositor mutations remain uncertain")

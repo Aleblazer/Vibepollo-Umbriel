@@ -49,7 +49,7 @@ namespace platf::linux_display {
 
       /**
        * Whether a request that names no display belongs on an Umbriel stream
-       * output anyway. HDR can only be captured there, and most clients send
+       * output anyway. HDR can only be captured there, and clients like Nightjar send
        * nothing when their virtual display option is off, so an HDR request
        * alone selects it. A display chosen by the client, its host settings or
        * the application is respected, and so is another session's physical

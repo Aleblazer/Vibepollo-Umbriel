@@ -89,7 +89,7 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
 Any failure in steps 1–3 undoes what was already done, and the session fails
 with the reason. The primary/isolated layouts are treated as `extended`.
 
-Most clients send `virtualDisplay=1` when their virtual display option is on and
+Nightjar sends `virtualDisplay=1` when its virtual display option is on and
 nothing when it is off, so an HDR request that names no display selects a stream
 output by itself. It does not when the client sent `virtualDisplay=0`, its host
 settings or the application chose a physical display or an output, no managed

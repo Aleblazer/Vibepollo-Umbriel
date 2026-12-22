@@ -15,7 +15,155 @@ static cap_t fixture_cap_get_proc(void) {
 #undef main
 #undef cap_get_proc
 
+static int open_test_lock(const char *path) {
+  const int fd = open(path, O_RDWR | O_CLOEXEC);
+  assert(fd >= 0);
+  return fd;
+}
+
+static bool lock_is_free(const char *path) {
+  const int fd = open_test_lock(path);
+  const bool free_now = !flock(fd, LOCK_EX | LOCK_NB);
+  close(fd);
+  return free_now;
+}
+
+// Holds the lock in another process, as another broker instance does, until
+// @p release_after_ms has passed (or until killed when it is negative).
+static pid_t hold_lock(const char *path, int release_after_ms) {
+  int ready[2];
+  assert(!pipe(ready));
+  const pid_t holder = fork();
+  assert(holder >= 0);
+  if (!holder) {
+    const int fd = open_test_lock(path);
+    if (flock(fd, LOCK_EX | LOCK_NB) || write(ready[1], "R", 1) != 1) _exit(1);
+    if (release_after_ms < 0) for (;;) pause();
+    usleep((useconds_t) release_after_ms * 1000);
+    _exit(0);
+  }
+  char byte;
+  close(ready[1]);
+  assert(read(ready[0], &byte, 1) == 1);
+  close(ready[0]);
+  return holder;
+}
+
+static void stop_holder(pid_t holder) {
+  (void) kill(holder, SIGKILL);
+  assert(waitpid(holder, NULL, 0) == holder);
+}
+
+static void test_umbriel_requests_respect_the_display_lock(void) {
+  const char *set = "umbriel-output-set", *unset = "umbriel-output-unset";
+  char *set_request[] = {"broker", (char *) set, "Maker Model 1", "enabled", "false", NULL};
+  char *unset_request[] = {"broker", (char *) unset, "Maker Model 1", "enabled", NULL};
+  char *list_request[] = {"broker", "umbriel-outputs", NULL};
+  assert(umbriel_mutation_request(5, set_request) && umbriel_mutation_request(4, unset_request));
+  assert(!umbriel_mutation_request(2, list_request));  // reading outputs never waits
+  // A hung CLI is cancelled within the display deadline, so it cannot keep the lock.
+  assert(display_request_uses_bounded_reply(5, set_request) && display_request_uses_bounded_reply(4, unset_request));
+  assert(!display_request_uses_bounded_reply(2, list_request));
+  assert(display_request_is_mutating(set) && display_request_is_mutating(unset));
+
+  char path[] = "/tmp/vibepollo-umbriel-lock-XXXXXX";
+  const int created = mkstemp(path);
+  assert(created >= 0);
+  close(created);
+  int client[2];
+  assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, client));
+  const char *operations[] = {set, unset};
+
+  for (size_t i = 0; i < 2; ++i) {
+    // Uncontended: the request holds the lock, excludes a display-apply, and
+    // leaves no marker that could fence a later restore.
+    int lock = open_test_lock(path);
+    assert(umbriel_mutation_admit(client[0], lock, operations[i]));
+    int apply = open_test_lock(path);
+    assert(!display_borrow_acquire_lock(apply, false, true));
+    assert(display_borrow_marker_clean(lock));
+    close(apply);
+    close(lock);
+
+    // Contended: the request waits for the owner, then holds the lock itself.
+    pid_t holder = hold_lock(path, 200);
+    lock = open_test_lock(path);
+    const uint64_t started = monotonic_milliseconds();
+    assert(umbriel_mutation_admit(client[0], lock, operations[i]));
+    const uint64_t waited = monotonic_milliseconds() - started;
+    assert(waited >= 150 && waited < UMBRIEL_LOCK_WAIT_MS);
+    assert(!lock_is_free(path));
+    close(lock);
+    stop_holder(holder);
+  }
+
+  // An owner that never lets go: both waits end, a set is refused, and an
+  // unset still restores the monitors.
+  pid_t holder = hold_lock(path, -1);
+  int lock = open_test_lock(path);
+  uint64_t started = monotonic_milliseconds();
+  assert(!umbriel_mutation_admit(client[0], lock, set));
+  assert(monotonic_milliseconds() - started >= UMBRIEL_LOCK_WAIT_MS);
+  started = monotonic_milliseconds();
+  assert(umbriel_mutation_admit(client[0], lock, unset));
+  assert(monotonic_milliseconds() - started >= UMBRIEL_LOCK_WAIT_MS);
+  assert(monotonic_milliseconds() - started < 3 * UMBRIEL_LOCK_WAIT_MS);
+
+  // A host that leaves while its request waits never gets the override applied.
+  int gone[2];
+  assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, gone));
+  close(gone[1]);
+  started = monotonic_milliseconds();
+  assert(!umbriel_mutation_admit(gone[0], lock, set));
+  assert(monotonic_milliseconds() - started < UMBRIEL_LOCK_WAIT_MS);
+  close(gone[0]);
+  close(lock);
+  stop_holder(holder);
+
+  // An unconfirmed earlier mutation fences a set, not the restore, and neither
+  // clears the marker: that stays an administrator's decision.
+  lock = open_test_lock(path);
+  assert(display_borrow_mark_uncertain(lock));
+  assert(!umbriel_mutation_admit(client[0], lock, set));
+  assert(umbriel_mutation_admit(client[0], lock, unset));
+  assert(!display_borrow_marker_clean(lock));
+  assert(display_borrow_clear_uncertainty(lock));
+  close(lock);
+
+  // Without a usable lock file only the restore proceeds.
+  assert(!umbriel_mutation_admit(client[0], -1, set));
+  assert(umbriel_mutation_admit(client[0], -1, unset));
+
+  // The lock is free by the time the caller reads the reply, even though this
+  // process still has it open; a back-to-back request must not be refused.
+  // Both outcomes: a failed set leaves no fence either.
+  for (int status = 0; status < 2; ++status) {
+    lock = open_test_lock(path);
+    assert(umbriel_mutation_admit(client[0], lock, set));
+    int output[2], error_output[2];
+    assert(make_output_pipe(output) && make_output_pipe(error_output));
+    const pid_t worker = fork();
+    assert(worker >= 0);
+    if (!worker) _exit(status);
+    close(output[1]);
+    close(error_output[1]);
+    int output_fd[2] = {output[0], error_output[0]};
+    struct session_identity identity = {.generation = 7};
+    assert(relay_worker(client[0], worker, output_fd, &identity, getgid(), true, true, lock, false) == status);
+    struct vibepollo_session_message reply;
+    assert(recv(client[1], &reply, sizeof(reply), 0) == (ssize_t) sizeof(reply));
+    assert(reply.type == VIBEPOLLO_SESSION_EXIT && reply.status == status);
+    assert(lock_is_free(path) && display_borrow_marker_clean(lock));
+    close(lock);
+  }
+
+  close(client[0]);
+  close(client[1]);
+  unlink(path);
+}
+
 int main(void) {
+  test_umbriel_requests_respect_the_display_lock();
   char *observe[] = {"broker", "display-observe", NULL};
   assert(display_observe_arguments_are_safe(2, observe));
   struct session_identity identity = {0};
@@ -155,6 +303,6 @@ int main(void) {
   identity_boundary_calls = 0;
   assert(execute_request(2, umbriel_outputs, &identity, getgid()) == 126);
   assert(identity_boundary_calls == 0); // KWin sessions never run Umbriel's CLI.
-  puts("PASS: explicit Hyprland and Umbriel identity and broker operation boundary; Umbriel output configuration is allow-listed; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
+  puts("PASS: explicit Hyprland and Umbriel identity and broker operation boundary; Umbriel output configuration is allow-listed and respects the display lock; X11 launches need the bound Xwayland display; KWin still requires Xauthority");
   return 0;
 }

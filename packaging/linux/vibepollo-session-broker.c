@@ -1304,14 +1304,18 @@ static bool display_observe_arguments_are_safe(int argc, char **argv) {
   return argc == 2 && (!strcmp(argv[1], "display-observe") || !strcmp(argv[1], "display-observe-events"));
 }
 
+static bool umbriel_mutation_request(int argc, char **argv);
+
 static bool display_request_uses_bounded_reply(int argc, char **argv) {
   return argc >= 2 && (!strcmp(argv[1], "display-query") ||
                        !strcmp(argv[1], "display-apply") ||
+                       umbriel_mutation_request(argc, argv) ||
                        (argc == 2 && !strcmp(argv[1], "display-observe")));
 }
 
 static bool display_request_is_mutating(const char *operation) {
-  return operation && !strcmp(operation, "display-apply");
+  return operation && (!strcmp(operation, "display-apply") || !strcmp(operation, "umbriel-output-set") ||
+                       !strcmp(operation, "umbriel-output-unset"));
 }
 
 static const char *steam_big_picture_uri(const char *command) {
@@ -1429,6 +1433,51 @@ static bool umbriel_output_request(int argc, char **argv) {
   if (argc == 4 && !strcmp(argv[1], "umbriel-output-unset"))
     return umbriel_output_name_is_safe(argv[2]) && umbriel_output_key_is_safe(argv[3]);
   return false;
+}
+
+static bool umbriel_mutation_request(int argc, char **argv) {
+  return umbriel_output_request(argc, argv) && strcmp(argv[1], "umbriel-outputs");
+}
+
+// Well inside the host's five-second reply timeout, so an unset that had to
+// give up waiting still has time to run.
+#ifndef UMBRIEL_LOCK_WAIT_MS
+#define UMBRIEL_LOCK_WAIT_MS 1000
+#endif
+
+/**
+ * Serialize an Umbriel override with every other display mutation. The lock is
+ * waited for rather than tried once: a previous owner can still be closing it
+ * after its caller saw the reply.
+ *
+ * No uncertainty marker is written. An override is idempotent, the host
+ * journals it before setting it and undoes it even when its completion is
+ * unknown, so a sticky fence would only block that undo.
+ *
+ * A set needs the lock and a clean marker. An unset restores the user's own
+ * configuration, so it proceeds without either once the wait ends: a host whose
+ * connector change is unconfirmed holds the lock until it exits, and refusing
+ * would leave the monitors it switched off dark.
+ *
+ * Returns false if the request must not run.
+ */
+static bool umbriel_mutation_admit(int socket_fd, int lock, const char *operation) {
+  const bool restoring = !strcmp(operation, "umbriel-output-unset");
+  bool locked = false;
+  const uint64_t started = monotonic_milliseconds();
+  while (lock >= 0 && !(locked = !flock(lock, LOCK_EX | LOCK_NB))) {
+    if (errno != EWOULDBLOCK && errno != EINTR) break;
+    const uint64_t now = monotonic_milliseconds();
+    if (!started || !now || now - started >= UMBRIEL_LOCK_WAIT_MS) break;
+    // The client sends nothing after its request, so any event means it left.
+    // Never apply an override its host has already given up on.
+    struct pollfd client = {.fd = socket_fd, .events = POLLIN};
+    if (poll(&client, 1, 10) > 0) return false;
+  }
+  if (locked && (restoring || display_borrow_marker_clean(lock))) return true;
+  if (!restoring) return false;
+  fputs("vibepollo-session-broker: display lock unavailable; restoring the Umbriel output without it\n", stderr);
+  return true;
 }
 
 // The Umbriel CLI reaches the compositor through umbriel-<WAYLAND_DISPLAY>.sock
@@ -2128,6 +2177,9 @@ static int relay_worker(int socket_fd, pid_t worker, int output_fd[2],
       display_borrow_note_mutation_unknown(mutation_lock);
     }
   }
+  // The worker is reaped. Unlock before replying, so the caller's next display
+  // request does not race this process closing its descriptors.
+  if (mutation_lock >= 0) (void) flock(mutation_lock, LOCK_UN);
   if (cancellation_reason) {
     (void) send_frame(socket_fd, VIBEPOLLO_SESSION_STDERR, identity->generation, 0,
                       cancellation_reason, strlen(cancellation_reason));
@@ -2193,6 +2245,15 @@ int main(int argc, char **argv) {
     if(fcntl(DISPLAY_BORROW_LOCK_FD,F_SETFD,FD_CLOEXEC)<0) {
       if(borrow || native_mutation)(void)display_borrow_clear_uncertainty(mutation_lock);
       close(DISPLAY_BORROW_LOCK_FD);close(mutation_lock);free(packet);return 126;
+    }
+  }
+  if (umbriel_mutation_request(request.argc, request.argv)) {
+    mutation_lock = display_borrow_open_lock();
+    if (!umbriel_mutation_admit(STDIN_FILENO, mutation_lock, request.argv[1])) {
+      if (mutation_lock >= 0) close(mutation_lock);
+      send_rejection(STDIN_FILENO, identity.generation, "Display mutation/borrow admission unavailable or fenced.\n");
+      free(packet);
+      return 126;
     }
   }
   int output_fd[2] = {-1, -1};

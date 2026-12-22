@@ -89,6 +89,14 @@ the connector, so the backend resolves `Virtual-N` to its `config_name` from
 Any failure in steps 1–3 undoes what was already done, and the session fails
 with the reason. The primary/isolated layouts are treated as `extended`.
 
+Nightjar sends `virtualDisplay=1` when its virtual display option is on and
+nothing when it is off, so an HDR request that names no display selects a stream
+output by itself. It does not when the client sent `virtualDisplay=0`, its host
+settings or the application chose a physical display or an output, no managed
+connector exists, or another session is streaming a physical output; those are
+refused as before. A later SDR request follows the active output only while the
+exclusive layout has the configured physical output switched off.
+
 HDR: when the client asks for HDR (and the app does not force SDR), the last
 override is `hdr "on"`; the host waits until `umbriel outputs` reports
 `hdr_active` (Umbriel enables HDR only after a test commit succeeds) and fails

@@ -47,6 +47,32 @@ namespace platf::linux_display {
         return separator == std::string::npos ? name : name.substr(separator + 1);
       }
 
+      /**
+       * Whether a request that names no display belongs on an Umbriel stream
+       * output anyway. HDR can only be captured there, and most clients send
+       * nothing when their virtual display option is off, so an HDR request
+       * alone selects it. A display chosen by the client, its host settings or
+       * the application is respected, and so is another session's physical
+       * capture. An SDR request follows only when the active stream output has
+       * switched the configured physical output off (exclusive layout).
+       */
+      bool needs_stream_output(const rtsp_stream::launch_session_t &session, bool no_active_sessions) const {
+        if (!umbriel() || (session.output_name_override && !session.output_name_override->empty()) ||
+            !session.client_virtual_display_override.value_or(true) ||
+            session.virtual_display_mode_override == config::video_t::virtual_display_mode_e::disabled) {
+          return false;
+        }
+        const bool active = linux_umbriel::stream_outputs().connector().has_value();
+        if (rtsp_stream::hdr_capture_required(session, config::video)) {
+          return active || (no_active_sessions && !linux_private_display::kms_desktop_connector_pool().empty());
+        }
+        if (!active || config::video.output_name.empty()) return false;
+        const auto devices = enumerate_devices(display_device::DeviceEnumerationDetail::Full);
+        return devices && std::ranges::none_of(*devices, [](const auto &device) {
+          return device.m_device_id == config::video.output_name;
+        });
+      }
+
       static prepared_display_t prepare_virtual(rtsp_stream::launch_session_t &session, bool allow_mode_change) {
         const auto width = session.resolution_override ? session.resolution_override->width : session.width;
         const auto height = session.resolution_override ? session.resolution_override->height : session.height;
@@ -109,7 +135,12 @@ namespace platf::linux_display {
         const bool virtual_requested = session.virtual_display ||
           session.client_virtual_display_override.value_or(session.client_requests_virtual_display) ||
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
-        if (virtual_requested && umbriel()) {
+        const bool automatic = !virtual_requested && needs_stream_output(session, no_active_sessions);
+        if ((virtual_requested && umbriel()) || automatic) {
+          if (automatic) {
+            BOOST_LOG(info) << "Umbriel virtual output: using it although client '" << session.client_name << "' did not ask for a virtual display, because "
+                            << (rtsp_stream::hdr_capture_required(session, config::video) ? "HDR needs one" : "it has switched the physical output off");
+          }
           // As on KWin, a shared output, another streaming session or disabled
           // display changes keep the active output's mode. A resume passes
           // display changes only with dd_config_revert_on_disconnect, so
@@ -123,7 +154,9 @@ namespace platf::linux_display {
         // stay SDR because the compositor can change their HDR state at will.
         if (rtsp_stream::hdr_capture_required(session, config::video)) {
           session.virtual_display_failed = true;
-          return {false, {}, label() + " KMS supports SDR capture only; disable native HDR capture requests"};
+          return {false, {}, label() + (umbriel() ?
+            " KMS supports SDR capture only on physical outputs; use a virtual display for HDR, or turn HDR off" :
+            " KMS supports SDR capture only; disable native HDR capture requests")};
         }
         if (virtual_requested) {
           session.virtual_display_failed = true;

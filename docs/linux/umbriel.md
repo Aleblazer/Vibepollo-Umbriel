@@ -86,7 +86,8 @@ keeps the output's size unless `dd_config_revert_on_disconnect` is enabled;
 set `umbriel_resize_on_resume = enabled` to have it follow a client that
 resumes at another size (for example a foldable phone). An HDR client gets
 the stream output in HDR: the virtual connector offers HDR10, and the host
-turns HDR on for it only and checks that Umbriel did. See
+turns HDR on for it only and checks that Umbriel did. An HDR request that
+chooses no display gets a stream output too. See
 [umbriel-virtual-output.md](umbriel-virtual-output.md).
 
 Not yet supported: HDR capture of physical outputs, display mode, layout and

@@ -224,7 +224,9 @@ The host then adds `Virtual-1` at the client's resolution and refresh rate.
 | `dd_config_revert_delay` | How long, in milliseconds, the virtual output stays after a stream ends, so a quick reconnect keeps it. Default `3000`. |
 | `output_name` | The physical output to capture when no virtual output is requested. |
 
-For HDR, enable HDR in the client and make sure it uses HEVC or AV1.
+For HDR, enable HDR in the client and make sure it uses HEVC or AV1. An HDR request gets a
+virtual output even when the client's virtual display option is off, because physical outputs
+stream in SDR only. With the default `exclusive` layout the monitors are off for that stream.
 
 **Check that it works.** While a virtual output is streaming:
 
@@ -247,7 +249,7 @@ dimensions that match the client.
 | Controller logs `unsupported-session` | Check `desktop_backend` in `/etc/vibepollo/machine.conf` and that you logged in to the Umbriel session from SDDM or Plasma Login Manager. |
 | `Umbriel could not add a stream output: no free virtual connector` | Every `Virtual-N` connector is in use or the driver is not loaded. Run `sudo vibepollo driver status`; reboot if the kernel still holds an older driver. |
 | `Umbriel did not switch HDR on on Virtual-1` | Umbriel's HDR test commit failed. Stream in SDR and report it with the host log. |
-| `KMS supports SDR capture only` | HDR was requested for a physical output. Use a virtual output for HDR, or turn HDR off in the client. |
+| `KMS supports SDR capture only` | HDR was requested while the client, its settings or the application chose a physical output, no virtual connector exists, or another session is streaming a physical output. Use a virtual output for HDR, or turn HDR off in the client. |
 | The virtual output keeps its old size on resume | Expected without `umbriel_resize_on_resume = enabled`. |
 | Moonlight sees the host but the stream fails | Open the UDP ports (see step 7). |
 | Audio crackles | Log out and back in once so the PipeWire drop-in applies. |

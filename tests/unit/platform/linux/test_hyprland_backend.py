@@ -298,7 +298,42 @@ int main() {
  assert(!linux_umbriel::stream_outputs().hdr_connector());
  linux_umbriel::umbriel_log.clear();
  assert(backend.revert() && linux_umbriel::umbriel_log.front()=="unset VBS Virtual-1 hdr" && !linux_umbriel::hdr_on);
- // HDR capture of a physical output stays refused.
+ // HDR alone selects a stream output: clients send nothing when their virtual
+ // display option is off, and a physical output cannot be captured in HDR.
+ config::video.output_name="DP-2";
+ linux_umbriel::umbriel_log.clear(); session={}; session.hdr=true;
+ session.virtual_display_layout_override=config::video_t::virtual_display_layout_e::exclusive;
+ result=backend.prepare_session(session,true,true);
+ assert(result.error.empty() && result.owns_output && result.output_name=="Virtual-1");
+ assert(session.virtual_display && session.virtual_display_hdr_enabled==true);
+ assert(linux_umbriel::umbriel_log.back()=="set VBS Virtual-1 hdr on");
+ // Resuming it with HDR off keeps the output while DP-2 is switched off, in SDR.
+ outputs={"Virtual-1", "DP-1"}; session={};
+ assert(backend.prepare_session(session,true,false).error.find("is streaming in HDR")!=std::string::npos);
+ session={};
+ assert(backend.prepare_session(session,true,true).output_name=="Virtual-1" && session.virtual_display_hdr_enabled==false);
+ // With DP-2 on (extended layout) an SDR request still gets DP-2.
+ outputs={"Virtual-1", "DP-1", "Reserved-1", "DP-2"}; session={};
+ assert(backend.prepare_session(session,true,true).output_name=="DP-2" && !session.virtual_display);
+ assert(backend.revert() && linux_umbriel::connected.empty());
+ // It is not created beside another session's physical capture, or when the
+ // client or its settings chose a physical display, or without a connector.
+ session={}; session.hdr=true;
+ assert(!backend.prepare_session(session,false,true).error.empty() && linux_umbriel::connected.empty());
+ session={}; session.hdr=true; session.client_virtual_display_override=false;
+ assert(!backend.prepare_session(session,true,true).error.empty() && linux_umbriel::connected.empty());
+ session={}; session.hdr=true; session.virtual_display_mode_override=config::video_t::virtual_display_mode_e::disabled;
+ assert(!backend.prepare_session(session,true,true).error.empty() && linux_umbriel::connected.empty());
+ linux_private_display::pool.clear(); session={}; session.hdr=true;
+ assert(!backend.prepare_session(session,true,true).error.empty() && linux_umbriel::connected.empty());
+ linux_private_display::pool={"Virtual-1","Virtual-2"};
+ // 10-bit SDR and forced SDR are not HDR capture and stay physical.
+ session={}; session.hdr=true; session.prefer_sdr_10bit=true;
+ assert(backend.prepare_session(session,true,true).output_name=="DP-2");
+ session={}; session.hdr=true; session.force_sdr=true;
+ assert(backend.prepare_session(session,true,true).output_name=="DP-2" && linux_umbriel::connected.empty());
+ config::video.output_name.clear();
+ // HDR capture of a chosen physical output stays refused.
  session={}; session.output_name_override="DP-1"; session.hdr=true;
  assert(backend.prepare_session(session,true,true).error.starts_with("Umbriel KMS supports SDR capture only"));
  assert(linux_umbriel::connected.empty());

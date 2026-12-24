@@ -4,6 +4,7 @@ param(
     [string]$FixtureCase
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test_child_process.ps1')
 if (!$DriverScript) { $DriverScript = Join-Path $RepositoryRoot 'src_assets/windows/drivers/sunshine/install.ps1' }
 $cases = @(
     'healthy-equal', 'healthy-newer', 'healthy-active-only', 'missing-equal', 'missing-newer',
@@ -227,8 +228,7 @@ try {
         }
         foreach ($pidPath in $script:childPids) {
             Assert-That (Test-Path -LiteralPath $pidPath) 'Inventory child must actually have started'
-            $childPid = [int](Get-Content -LiteralPath $pidPath -Raw)
-            Assert-That ($null -eq (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) 'Inventory child must be gone before continuing'
+            Assert-That (!(Test-FixtureChildRunning $pidPath)) 'Inventory child must be gone before continuing'
         }
         Write-Host "PASS $FixtureCase"
     }

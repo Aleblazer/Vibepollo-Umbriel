@@ -1,5 +1,6 @@
 param([string]$RepositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test_child_process.ps1')
 function Assert-That([bool]$Condition, [string]$Message) { if (!$Condition) { throw $Message } }
 function Get-FailureMessage([scriptblock]$Action) {
     try { $null = & $Action } catch { return [string]$_.Exception.Message }
@@ -18,8 +19,7 @@ function Assert-Stages([string]$Text, [string[]]$Expected) {
 }
 function Assert-ChildStopped {
     Assert-That (Test-Path -LiteralPath $script:childPidPath -PathType Leaf) 'The fixture child must have started before its deadline'
-    $childPid = [int](Get-Content -LiteralPath $script:childPidPath -Raw)
-    Assert-That ($null -eq (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) 'The inventory child must be gone before the guard continues'
+    Assert-That (!(Test-FixtureChildRunning $script:childPidPath)) 'The inventory child must be gone before the guard continues'
 }
 
 # These are the only Windows inventory boundaries replaced. The actual generated

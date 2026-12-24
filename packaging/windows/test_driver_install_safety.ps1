@@ -1,5 +1,6 @@
 param([string]$RepositoryRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)))
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test_child_process.ps1')
 function Assert-That([bool]$Condition, [string]$Message) { if (!$Condition) { throw $Message } }
 $drivers = @('sunshine', 'sudovda', 'vhf-gamepad')
 $baseline = $null
@@ -87,8 +88,7 @@ try {
             try { $null = Invoke-DriverInstallSafetyQuery -ScriptText $timeoutScript -TimeoutSeconds 10 } catch { $timedOutChild = $_.Exception.Message.Contains('timed out after 10 seconds') }
             Assert-That $timedOutChild 'A blocked inventory child must be terminated after its deadline'
             Assert-That (Test-Path -LiteralPath $timeoutPidPath -PathType Leaf) 'Timed-out inventory child must start before the timeout fixture expires'
-            $timedOutPid = [int](Get-Content -LiteralPath $timeoutPidPath -Raw -ErrorAction Stop)
-            Assert-That ($null -eq (Get-Process -Id $timedOutPid -ErrorAction SilentlyContinue)) 'Timed-out inventory child process must be gone before the guard continues'
+            Assert-That (!(Test-FixtureChildRunning $timeoutPidPath)) 'Timed-out inventory child process must be gone before the guard continues'
             $payloadJson = '{"Packages":[],"Devices":[]}'
             $payload = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($payloadJson))
             $markerLine = "DRIVER_INSTALL_SAFETY_INVENTORY:$payload"

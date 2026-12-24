@@ -945,6 +945,9 @@ jobs:
       - name: Package Windows MSI
         id: package-windows-msi
         shell: msys2 {0}
+        env:
+          # CPack downloads the TrueHDR runtime; anonymous API calls hit rate limits.
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p unsigned-signpath-msi
           cd build
